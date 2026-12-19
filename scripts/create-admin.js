@@ -1,6 +1,6 @@
 'use strict';
 
-// Creates the admin account, or resets its username and password.
+// Adds an admin user, or sets a new password for an existing one.
 // Usage: npm run create-admin
 
 const readline = require('readline');
@@ -23,7 +23,8 @@ function ask(rl, question, hidden = false) {
 (async () => {
   const db = store.load();
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: true });
-  if (db.admin) console.log(`An admin account (${db.admin.username}) exists. This will replace its username and password.`);
+  if (db.admins.length) console.log(`Admin users: ${db.admins.map((a) => a.username).join(', ')}`);
+  console.log('Type a new username to add a user, or an existing one to set a new password for it.');
   const username = (await ask(rl, 'Admin username: ')).trim();
   if (!/^[\w.@-]{3,64}$/.test(username)) {
     console.error('Use 3 to 64 letters, numbers or . _ @ -');
@@ -40,7 +41,14 @@ function ask(rl, question, hidden = false) {
     console.error('The passwords do not match.');
     process.exit(1);
   }
-  db.admin = { username, passwordHash: await bcrypt.hash(password, 12), sessionVersion: (db.admin?.sessionVersion || 0) + 1 };
+  const passwordHash = await bcrypt.hash(password, 12);
+  const existing = db.admins.find((a) => a.username.toLowerCase() === username.toLowerCase());
+  if (existing) {
+    existing.passwordHash = passwordHash;
+    existing.sessionVersion += 1;
+  } else {
+    db.admins.push({ id: store.newId(8), username, passwordHash, sessionVersion: 1, createdAt: new Date().toISOString() });
+  }
   store.save();
-  console.log(`Admin account "${username}" saved. Restart the site if it is running, then log in at /admin.`);
+  console.log(`${existing ? 'New password set for' : 'Added admin user'} "${username}". If the site is running, stop it (Ctrl+C) and start it again, then log in at /admin.`);
 })();

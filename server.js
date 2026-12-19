@@ -6,6 +6,7 @@ const express = require('express');
 const cookieSession = require('cookie-session');
 const multer = require('multer');
 const bcrypt = require('bcryptjs');
+const crypto = require('crypto');
 
 const store = require('./lib/store');
 const { analyze, MeshError } = require('./lib/mesh');
@@ -55,16 +56,42 @@ const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).cat
 function requireAdmin(req, res, next) {
   const d = store.get();
   const s = req.session;
-  if (!d.admin || !s || !s.admin || s.admin !== d.admin.username || s.v !== d.admin.sessionVersion) {
-    return res.status(401).json({ error: 'Please log in.' });
-  }
+  const admin = currentAdmin(req);
+  if (!admin) return res.status(401).json({ error: 'Please log in.' });
   const timeoutMs = Number(settings().security.sessionTimeoutMinutes) * 60000;
   if (timeoutMs > 0 && Date.now() - (s.seen || 0) > timeoutMs) {
     req.session = null;
     return res.status(401).json({ error: 'Your session timed out. Please log in again.' });
   }
   s.seen = Date.now();
+  req.admin = admin;
   next();
+}
+
+// The admin user this request's session belongs to, if it is still valid.
+// Changing a user's password or removing them ends their sessions.
+function currentAdmin(req) {
+  const s = req.session;
+  if (!s || !s.uid) return null;
+  return store.get().admins.find((a) => a.id === s.uid && a.sessionVersion === s.v) || null;
+}
+
+const USERNAME_RE = /^[\w.@-]{3,64}$/;
+const USERNAME_HELP = 'Use 3 to 64 letters, numbers or . _ @ - for the username.';
+
+function findUser(username) {
+  const u = String(username || '').toLowerCase();
+  return store.get().admins.find((a) => a.username.toLowerCase() === u);
+}
+
+async function newAdmin(username, password) {
+  username = String(username || '').trim();
+  if (!USERNAME_RE.test(username)) throw new HttpError(400, USERNAME_HELP);
+  if (findUser(username)) throw new HttpError(400, `There is already a user called ${username}.`);
+  checkPassword(password);
+  const a = { id: store.newId(8), username, passwordHash: await bcrypt.hash(password, 12), sessionVersion: 1, createdAt: new Date().toISOString() };
+  store.get().admins.push(a);
+  return a;
 }
 
 function publicSettings() {
@@ -274,14 +301,40 @@ app.post(
 
 const attempts = new Map(); // ip -> { count, until }
 
+// While no admin exists, a one-time setup code is printed in the terminal.
+// Anyone who can see that terminal can create the first admin from any device
+// on the network; on the computer running the site, no code is needed.
+let setupCode = null;
+function currentSetupCode() {
+  if (store.get().admins.length) return null;
+  setupCode ||= crypto.randomBytes(4).toString('hex').toUpperCase();
+  return setupCode;
+}
+
+function lockedOut(ip) {
+  const a = attempts.get(ip);
+  if (a && a.until > Date.now()) {
+    const mins = Math.ceil((a.until - Date.now()) / 60000);
+    throw new HttpError(429, `Too many failed attempts. Try again in ${mins} minute${mins === 1 ? '' : 's'}.`);
+  }
+}
+
+function recordFailure(ip) {
+  const sec = settings().security;
+  const count = (attempts.get(ip)?.count || 0) + 1;
+  const locked = count >= Number(sec.maxLoginAttempts);
+  attempts.set(ip, { count: locked ? 0 : count, until: locked ? Date.now() + Number(sec.lockoutMinutes) * 60000 : 0 });
+}
+
 app.get('/api/admin/status', (req, res) => {
-  const d = store.get();
-  const s = req.session || {};
+  const none = store.get().admins.length === 0;
+  const me = currentAdmin(req);
   res.json({
-    setupNeeded: !d.admin,
-    setupAllowedHere: !d.admin && isLoopback(req),
-    loggedIn: Boolean(d.admin && s.admin === d.admin.username && s.v === d.admin.sessionVersion),
-    username: s.admin || null,
+    setupNeeded: none,
+    setupAllowedHere: none,
+    setupNeedsCode: none && !isLoopback(req),
+    loggedIn: Boolean(me),
+    username: me ? me.username : null,
   });
 });
 
@@ -292,42 +345,41 @@ function checkPassword(pw) {
 app.post(
   '/api/admin/setup',
   wrap(async (req, res) => {
-    const d = store.get();
-    if (d.admin) throw new HttpError(403, 'An admin account already exists.');
-    if (!isLoopback(req)) throw new HttpError(403, 'Create the first admin account from the computer running the site, or run: npm run create-admin');
-    const username = String(req.body.username || '').trim();
-    if (!/^[\w.@-]{3,64}$/.test(username)) throw new HttpError(400, 'Use 3 to 64 letters, numbers or . _ @ - for the username.');
-    checkPassword(req.body.password);
-    d.admin = { username, passwordHash: await bcrypt.hash(req.body.password, 12), sessionVersion: 1 };
+    if (store.get().admins.length) throw new HttpError(403, 'An admin account already exists.');
+    if (!isLoopback(req)) {
+      lockedOut(req.ip);
+      const code = currentSetupCode();
+      const given = String(req.body.setupCode || '').trim().toUpperCase();
+      if (given.length !== code.length || !crypto.timingSafeEqual(Buffer.from(given), Buffer.from(code))) {
+        recordFailure(req.ip);
+        throw new HttpError(403, 'Wrong setup code. Look in the Terminal window where the site is running.');
+      }
+    }
+    const a = await newAdmin(req.body.username, req.body.password);
+    setupCode = null;
     store.save();
-    req.session = { admin: username, v: 1, seen: Date.now() };
+    req.session = { uid: a.id, v: a.sessionVersion, seen: Date.now() };
     res.json({ ok: true });
   })
 );
 
+// Compared against when the username is unknown, so a wrong username takes
+// as long as a wrong password.
+const DUMMY_HASH = bcrypt.hashSync('not-a-real-password', 12);
+
 app.post(
   '/api/admin/login',
   wrap(async (req, res) => {
-    const d = store.get();
-    const sec = settings().security;
     const ip = req.ip;
-    const a = attempts.get(ip);
-    if (a && a.until > Date.now()) {
-      const mins = Math.ceil((a.until - Date.now()) / 60000);
-      throw new HttpError(429, `Too many failed attempts. Try again in ${mins} minute${mins === 1 ? '' : 's'}.`);
-    }
-    const ok =
-      d.admin &&
-      String(req.body.username || '') === d.admin.username &&
-      (await bcrypt.compare(String(req.body.password || ''), d.admin.passwordHash));
-    if (!ok) {
-      const count = (a?.count || 0) + 1;
-      const locked = count >= Number(sec.maxLoginAttempts);
-      attempts.set(ip, { count: locked ? 0 : count, until: locked ? Date.now() + Number(sec.lockoutMinutes) * 60000 : 0 });
+    lockedOut(ip);
+    const a = findUser(req.body.username);
+    const ok = await bcrypt.compare(String(req.body.password || ''), a ? a.passwordHash : DUMMY_HASH);
+    if (!a || !ok) {
+      recordFailure(ip);
       throw new HttpError(401, 'Wrong username or password.');
     }
     attempts.delete(ip);
-    req.session = { admin: d.admin.username, v: d.admin.sessionVersion, seen: Date.now() };
+    req.session = { uid: a.id, v: a.sessionVersion, seen: Date.now() };
     res.json({ ok: true });
   })
 );
@@ -340,24 +392,67 @@ app.post('/api/admin/logout', (req, res) => {
 // Everything below needs a logged-in admin.
 app.use('/api/admin', requireAdmin);
 
+// Change your own username or password.
 app.post(
   '/api/admin/account',
   wrap(async (req, res) => {
-    const d = store.get();
-    if (!(await bcrypt.compare(String(req.body.currentPassword || ''), d.admin.passwordHash))) throw new HttpError(400, 'Your current password is wrong.');
-    const username = String(req.body.username || d.admin.username).trim();
-    if (!/^[\w.@-]{3,64}$/.test(username)) throw new HttpError(400, 'Use 3 to 64 letters, numbers or . _ @ - for the username.');
+    const me = req.admin;
+    if (!(await bcrypt.compare(String(req.body.currentPassword || ''), me.passwordHash))) throw new HttpError(400, 'Your current password is wrong.');
+    const username = String(req.body.username || me.username).trim();
+    if (!USERNAME_RE.test(username)) throw new HttpError(400, USERNAME_HELP);
+    const other = findUser(username);
+    if (other && other !== me) throw new HttpError(400, `There is already a user called ${username}.`);
     if (req.body.newPassword) {
       checkPassword(req.body.newPassword);
-      d.admin.passwordHash = await bcrypt.hash(req.body.newPassword, 12);
+      me.passwordHash = await bcrypt.hash(req.body.newPassword, 12);
     }
-    d.admin.username = username;
-    d.admin.sessionVersion += 1; // logs out every other session
+    me.username = username;
+    me.sessionVersion += 1; // logs you out on every other device
     store.save();
-    req.session = { admin: username, v: d.admin.sessionVersion, seen: Date.now() };
+    req.session = { uid: me.id, v: me.sessionVersion, seen: Date.now() };
     res.json({ ok: true });
   })
 );
+
+// ---------- admin users ----------
+
+app.get('/api/admin/users', (req, res) => {
+  res.json(store.get().admins.map((a) => ({ id: a.id, username: a.username, createdAt: a.createdAt || null, you: a.id === req.admin.id })));
+});
+
+app.post(
+  '/api/admin/users',
+  wrap(async (req, res) => {
+    const a = await newAdmin(req.body.username, req.body.password);
+    store.save();
+    res.json({ id: a.id, username: a.username, createdAt: a.createdAt, you: false });
+  })
+);
+
+// Set a new password for another user. It logs them out everywhere.
+app.post(
+  '/api/admin/users/:id/password',
+  wrap(async (req, res) => {
+    const a = store.get().admins.find((x) => x.id === req.params.id);
+    if (!a) throw new HttpError(404, 'User not found.');
+    if (a.id === req.admin.id) throw new HttpError(400, 'Change your own password in the form above.');
+    checkPassword(req.body.password);
+    a.passwordHash = await bcrypt.hash(req.body.password, 12);
+    a.sessionVersion += 1;
+    store.save();
+    res.json({ ok: true });
+  })
+);
+
+app.delete('/api/admin/users/:id', (req, res) => {
+  const d = store.get();
+  if (req.params.id === req.admin.id) return res.status(400).json({ error: "You can't remove yourself. Log in as another admin to do that." });
+  const before = d.admins.length;
+  d.admins = d.admins.filter((a) => a.id !== req.params.id);
+  if (d.admins.length === before) return res.status(404).json({ error: 'User not found.' });
+  store.save();
+  res.json({ ok: true });
+});
 
 // ---------- admin settings ----------
 
@@ -553,7 +648,13 @@ cleanOldUploads();
 if (require.main === module) {
   app.listen(PORT, HOST, () => {
     console.log(`Shop running at http://localhost:${PORT}`);
-    if (!store.get().admin) console.log(`No admin account yet. Open http://localhost:${PORT}/admin on this computer, or run: npm run create-admin`);
+    if (!store.get().admins.length) {
+      console.log('');
+      console.log('No admin account yet. Open /admin on any device on your network to create one.');
+      console.log(`Setup code: ${currentSetupCode()}`);
+      console.log('(No code is needed at http://localhost:' + PORT + '/admin on this computer. You can also run: npm run create-admin)');
+      console.log('');
+    }
   });
 }
 

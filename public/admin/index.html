@@ -15,6 +15,7 @@
       <p class="muted" id="auth-intro"></p>
       <div class="field"><label for="username">Username</label><input id="username" autocomplete="username" required></div>
       <div class="field"><label for="password">Password</label><input id="password" type="password" autocomplete="current-password" required></div>
+      <div class="field hidden" id="setupcode-row"><label for="setupcode">Setup code (shown in the Terminal window running the site)</label><input id="setupcode" autocomplete="off" autocapitalize="characters" spellcheck="false"></div>
       <div class="field hidden" id="password2-row"><label for="password2">Repeat password</label><input id="password2" type="password" autocomplete="new-password"></div>
       <div id="auth-error"></div>
       <button class="btn block" id="auth-submit">Log in</button>
@@ -29,7 +30,7 @@
       <button data-tab="products">Products</button>
       <button data-tab="uploads">Uploaded files</button>
       <button data-tab="settings">Settings</button>
-      <button data-tab="account">Account</button>
+      <button data-tab="account">Account &amp; users</button>
       <div class="spacer"></div>
       <a href="/" target="_blank">View site ↗</a>
       <button id="logout">Log out</button>

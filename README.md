@@ -5,7 +5,7 @@ A storefront for custom 3D prints, plus instant quotes for customers' own models
 - **Shop:** products with photos, colors, stock, categories, search and sorting.
 - **Instant quote:** customers upload an STL, OBJ or 3MF file. They can rotate and zoom an interactive 3D preview and get a price right away. The price is based on material, color, infill, layer height, finish, quantity, supports and rush.
 - **Cart and checkout:** store items and custom prints go in one order. The server recomputes every price, so a customer can't change one in their browser.
-- **Admin** (`/admin`): requires your own login. It has orders (status, private notes, model downloads), products, uploaded files, your account, and a settings page with every option: branding and colors, pricing formula, printer, materials, infill, layer heights, finishes, shipping, tax, checkout, email notifications, security, SEO, social links and policies. Settings can be backed up and restored.
+- **Admin** (`/admin`): requires your own login. It has orders (status, private notes, model downloads), products, uploaded files, admin users, and a settings page with every option: branding and colors, pricing formula, printer, materials, infill, layer heights, finishes, shipping, tax, checkout, email notifications, security, SEO, social links and policies. Settings can be backed up and restored.
 
 ## Run it on your Mac
 
@@ -19,19 +19,24 @@ npm install
 npm start
 ```
 
-Open http://localhost:3000. Then go to http://localhost:3000/admin **on the same Mac** to create your admin account. The first account can only be created from the computer the site runs on. You can also create it from the terminal:
+Open http://localhost:3000, then go to `/admin` to create your first admin account:
+
+- **On the Mac running the site:** open http://localhost:3000/admin. No code is needed.
+- **From another device on your network:** open `http://<the Mac's IP>:3000/admin` and enter the **setup code** shown in the Terminal window where the site is running.
+
+To add more admin users later, go to **Admin → Account & users**. From there you can also set a new password for another user, or remove one.
+
+If you're locked out completely, run this on the computer running the site. It adds a user, or sets a new password if you type an existing username. Then restart the site.
 
 ```bash
 npm run create-admin
 ```
 
-Run the same command later to reset a forgotten password. Restart the site afterwards.
-
 ## Where things are stored
 
 Everything the site saves goes in the `data/` folder, which is not committed to git:
 
-- `data/db.json`: settings, products, orders, admin login (the password is hashed)
+- `data/db.json`: settings, products, orders, admin users (passwords are hashed)
 - `data/uploads/`: customers' model files
 - `data/media/`: product photos
 

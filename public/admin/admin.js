@@ -39,8 +39,11 @@ async function showAuth(st) {
   const setup = st.setupNeeded;
   $('#auth-title').textContent = setup ? 'Create your admin account' : 'Admin login';
   $('#auth-intro').textContent = setup
-    ? (st.setupAllowedHere ? 'This account is the only way into the settings. Pick a password of at least 10 characters.' : 'No admin account exists yet. Open this page on the computer running the site, or run "npm run create-admin" there.')
+    ? (st.setupNeedsCode
+      ? 'Create the admin account. Enter the setup code shown in the Terminal window where the site is running, then pick a password of at least 10 characters.'
+      : 'This account is the only way into the settings. Pick a password of at least 10 characters.')
     : '';
+  $('#setupcode-row').classList.toggle('hidden', !(setup && st.setupNeedsCode));
   $('#password2-row').classList.toggle('hidden', !setup);
   $('#auth-submit').textContent = setup ? 'Create account' : 'Log in';
   $('#auth-submit').disabled = setup && !st.setupAllowedHere;
@@ -49,7 +52,7 @@ async function showAuth(st) {
   $('#auth-form').onsubmit = async (e) => {
     e.preventDefault();
     flash($('#auth-error'), '');
-    const body = { username: $('#username').value.trim(), password: $('#password').value };
+    const body = { username: $('#username').value.trim(), password: $('#password').value, setupCode: $('#setupcode').value };
     try {
       if (setup) {
         if (body.password !== $('#password2').value) throw new Error('The passwords do not match.');
@@ -353,19 +356,81 @@ async function renderUploads() {
 // ======================= account =======================
 
 async function renderAccount() {
-  const st = await call('/api/admin/status');
+  const [st, users] = await Promise.all([call('/api/admin/status'), call('/api/admin/users')]);
   $('#view').innerHTML = `
     <div class="head"><h1>Account</h1></div>
-    <form class="panel" id="acc" style="max-width:460px">
-      <h2>Login details</h2>
+    <form class="panel" id="acc" style="max-width:520px">
+      <h2>Your login</h2>
       <div class="field"><label for="acc-user">Username</label><input id="acc-user" value="${esc(st.username)}" autocomplete="username"></div>
       <div class="field"><label for="acc-new">New password (leave blank to keep)</label><input id="acc-new" type="password" autocomplete="new-password"></div>
       <div class="field"><label for="acc-new2">Repeat new password</label><input id="acc-new2" type="password" autocomplete="new-password"></div>
       <div class="field"><label for="acc-cur">Current password</label><input id="acc-cur" type="password" autocomplete="current-password" required></div>
       <div id="acc-msg"></div>
       <button class="btn">Save</button>
-      <p class="muted" style="font-size:.85rem">Saving logs out every other device. Forgot your password? Run <code>npm run create-admin</code> on the computer running the site.</p>
-    </form>`;
+      <p class="muted" style="font-size:.85rem">Saving logs you out on your other devices.</p>
+    </form>
+
+    <div class="panel" style="max-width:720px">
+      <h2>Admin users</h2>
+      <p class="muted" style="font-size:.9rem">Everyone here can log in to this admin area and change anything, including other users.</p>
+      <table class="list"><thead><tr><th>Username</th><th>Added</th><th></th></tr></thead><tbody id="u-rows"></tbody></table>
+      <div id="u-msg"></div>
+      <form id="u-add" style="margin-top:18px">
+        <h3 style="font-size:1rem">Add a user</h3>
+        <div class="row">
+          <div class="field"><label for="u-name">Username</label><input id="u-name" autocomplete="off" required></div>
+          <div class="field"><label for="u-pass">Password (10+ characters)</label><input id="u-pass" type="password" autocomplete="new-password" required></div>
+          <div class="field"><label for="u-pass2">Repeat password</label><input id="u-pass2" type="password" autocomplete="new-password" required></div>
+        </div>
+        <button class="btn">Add user</button>
+      </form>
+      <p class="muted" style="font-size:.85rem;margin-top:14px">Locked out completely? On the computer running the site, run <code>npm run create-admin</code> to add a user or set a new password, then restart the site.</p>
+    </div>`;
+
+  const drawUsers = () => {
+    $('#u-rows').innerHTML = users.map((u) => `
+      <tr>
+        <td><strong>${esc(u.username)}</strong>${u.you ? ' <span class="badge">you</span>' : ''}</td>
+        <td>${u.createdAt ? fmtDate(u.createdAt) : '<span class="muted">—</span>'}</td>
+        <td style="text-align:right;white-space:nowrap">${u.you ? '' : `
+          <button class="btn secondary small" data-reset="${u.id}">Set new password</button>
+          <button class="btn danger small" data-del="${u.id}">Remove</button>`}</td>
+      </tr>`).join('');
+  };
+  drawUsers();
+
+  $('#u-rows').addEventListener('click', async (e) => {
+    const { reset, del } = e.target.dataset;
+    const u = users.find((x) => x.id === (reset || del));
+    if (!u) return;
+    try {
+      if (del) {
+        if (!confirm(`Remove ${u.username}? They will no longer be able to log in.`)) return;
+        await call(`/api/admin/users/${u.id}`, { method: 'DELETE' });
+        users.splice(users.indexOf(u), 1);
+        drawUsers();
+        flash($('#u-msg'), `${u.username} removed.`);
+      } else {
+        const pw = prompt(`New password for ${u.username} (at least 10 characters). They will be logged out everywhere.`);
+        if (!pw) return;
+        await call(`/api/admin/users/${u.id}/password`, { method: 'POST', body: { password: pw } });
+        flash($('#u-msg'), `New password set for ${u.username}.`);
+      }
+    } catch (err) { flash($('#u-msg'), err.message, 'error'); }
+  });
+
+  $('#u-add').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      if ($('#u-pass').value !== $('#u-pass2').value) throw new Error('The passwords do not match.');
+      const u = await call('/api/admin/users', { method: 'POST', body: { username: $('#u-name').value, password: $('#u-pass').value } });
+      users.push(u);
+      drawUsers();
+      for (const id of ['#u-name', '#u-pass', '#u-pass2']) $(id).value = '';
+      flash($('#u-msg'), `${u.username} can now log in at /admin.`);
+    } catch (err) { flash($('#u-msg'), err.message, 'error'); }
+  });
+
   $('#acc').addEventListener('submit', async (e) => {
     e.preventDefault();
     try {
