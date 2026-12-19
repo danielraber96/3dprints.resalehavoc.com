@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Terms &amp; policies</title>
+  <link rel="stylesheet" href="/css/site.css">
+</head>
+<body>
+  <main></main>
+  <script type="module">
+    import { initPage, esc, $ } from '/js/common.js';
+    const s = await initPage('');
+    if (s) {
+      const l = s.legal;
+      $('main').innerHTML = `
+        <h1>Terms &amp; policies</h1>
+        <h2>Terms</h2><p class="prose">${esc(l.termsText)}</p>
+        <h2>Returns</h2><p class="prose">${esc(l.returnPolicyText)}</p>
+        <h2>Privacy</h2><p class="prose">${esc(l.privacyText)}</p>`;
+    }
+  </script>
+</body>
+</html>

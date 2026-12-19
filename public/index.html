@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title></title>
+  <link rel="stylesheet" href="/css/site.css">
+</head>
+<body>
+  <main>
+    <section class="hero" id="hero"></section>
+    <section id="shop">
+      <div class="toolbar">
+        <h2 id="shop-title" style="margin:0 auto 0 0"></h2>
+        <div class="field"><label for="search">Search</label><input id="search" type="search" placeholder="Search prints"></div>
+        <div class="field"><label for="category">Category</label><select id="category"><option value="">All</option></select></div>
+        <div class="field"><label for="sort">Sort</label>
+          <select id="sort">
+            <option value="featured">Featured</option>
+            <option value="newest">Newest</option>
+            <option value="price-asc">Price: low to high</option>
+            <option value="price-desc">Price: high to low</option>
+            <option value="name">Name</option>
+          </select>
+        </div>
+      </div>
+      <div class="grid" id="grid"></div>
+      <div style="text-align:center;margin-top:24px"><button class="btn secondary hidden" id="more">Show more</button></div>
+    </section>
+  </main>
+  <script type="module">
+    import { initPage, api, esc, money, safeUrl, $ } from '/js/common.js';
+
+    const s = await initPage('shop');
+    if (s) {
+      const a = s.appearance;
+      const hero = safeUrl(a.heroImageUrl);
+      if (!hero) $('#hero').style.gridTemplateColumns = '1fr';
+      $('#hero').innerHTML = `
+        <div>
+          <h1>${esc(a.heroTitle)}</h1>
+          <p>${esc(a.heroSubtitle)}</p>
+          <div class="actions">
+            ${s.quoting.enabled ? `<a class="btn" href="/quote">Get an instant quote</a>` : ''}
+            ${s.store.enabled ? `<a class="btn secondary" href="#shop">Browse the shop</a>` : ''}
+          </div>
+        </div>
+        <div>${hero ? `<img src="${esc(hero)}" alt="">` : ''}</div>`;
+
+      if (!s.store.enabled) {
+        $('#shop').remove();
+      } else {
+        $('#shop-title').textContent = s.store.title;
+        $('#sort').value = s.store.defaultSort;
+        const products = await api('/api/products');
+        const cats = [...new Set(products.map((p) => p.category).filter(Boolean))].sort();
+        $('#category').insertAdjacentHTML('beforeend', cats.map((c) => `<option>${esc(c)}</option>`).join(''));
+        const perPage = Math.max(1, s.store.productsPerPage);
+        let shown = perPage;
+
+        const render = () => {
+          const q = $('#search').value.trim().toLowerCase();
+          const cat = $('#category').value;
+          const sort = $('#sort').value;
+          let list = products.filter((p) => (!cat || p.category === cat) && (!q || `${p.name} ${p.description} ${p.category}`.toLowerCase().includes(q)));
+          const by = {
+            featured: (x, y) => (y.featured - x.featured) || (x.sortOrder - y.sortOrder) || y.createdAt.localeCompare(x.createdAt),
+            newest: (x, y) => y.createdAt.localeCompare(x.createdAt),
+            'price-asc': (x, y) => x.price - y.price,
+            'price-desc': (x, y) => y.price - x.price,
+            name: (x, y) => x.name.localeCompare(y.name),
+          };
+          list.sort(by[sort] || by.featured);
+          $('#more').classList.toggle('hidden', list.length <= shown);
+          list = list.slice(0, shown);
+          $('#grid').innerHTML = list.length
+            ? list.map((p) => `
+              <a class="product-card" href="/product?id=${encodeURIComponent(p.id)}">
+                <div class="img">${p.images?.[0] ? `<img src="${esc(p.images[0])}" alt="" loading="lazy">` : 'No photo'}</div>
+                <div class="body">
+                  <h3>${esc(p.name)}</h3>
+                  <div class="price">${money(p.price, s)}${p.compareAtPrice > p.price ? `<s>${money(p.compareAtPrice, s)}</s>` : ''}</div>
+                  <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">
+                    ${p.featured ? '<span class="badge hot">Featured</span>' : ''}
+                    ${!p.inStock ? '<span class="badge">Out of stock</span>' : p.lowStock ? '<span class="badge">Only a few left</span>' : ''}
+                    ${p.stock != null && p.inStock ? `<span class="badge">${p.stock} in stock</span>` : ''}
+                  </div>
+                </div>
+              </a>`).join('')
+            : `<div class="empty">No prints here yet.${s.quoting.enabled ? ' <a href="/quote">Upload your own model</a> for an instant quote.' : ''}</div>`;
+        };
+        for (const id of ['#search', '#category', '#sort']) $(id).addEventListener('input', () => { shown = perPage; render(); });
+        $('#more').addEventListener('click', () => { shown += perPage; render(); });
+        render();
+      }
+    }
+  </script>
+</body>
+</html>

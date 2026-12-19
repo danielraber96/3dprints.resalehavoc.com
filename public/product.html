@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title></title>
+  <link rel="stylesheet" href="/css/site.css">
+</head>
+<body>
+  <main><p class="muted">Loading…</p></main>
+  <script type="module">
+    import { initPage, api, esc, money, addToCart, toast, $ } from '/js/common.js';
+
+    const s = await initPage('shop');
+    if (s) {
+      const id = new URLSearchParams(location.search).get('id');
+      try {
+        const p = await api(`/api/products/${encodeURIComponent(id || '')}`);
+        document.title = `${p.name} · ${s.general.siteName}`;
+        const colors = String(p.colors || '').split(',').map((c) => c.trim()).filter(Boolean);
+        const max = p.stock != null ? Math.min(p.stock, s.store.maxQuantityPerItem) : s.store.maxQuantityPerItem;
+        $('main').innerHTML = `
+          <p><a href="/">← Back to ${esc(s.store.title)}</a></p>
+          <div class="product-detail">
+            <div class="gallery">
+              <div class="main">${p.images?.[0] ? `<img id="main-img" src="${esc(p.images[0])}" alt="">` : '<div class="empty">No photo</div>'}</div>
+              ${p.images?.length > 1 ? `<div class="thumbs">${p.images.map((u, i) => `<img src="${esc(u)}" alt="" class="${i ? '' : 'on'}">`).join('')}</div>` : ''}
+            </div>
+            <div>
+              ${p.category ? `<span class="badge">${esc(p.category)}</span>` : ''}
+              <h1 style="margin-top:8px">${esc(p.name)}</h1>
+              <div class="price" style="font-size:1.6rem">${money(p.price, s)}${p.compareAtPrice > p.price ? `<s>${money(p.compareAtPrice, s)}</s>` : ''}</div>
+              <p class="prose">${esc(p.description)}</p>
+              <div class="stats">
+                ${p.material ? `<div class="stat"><div class="k">Material</div><div class="v">${esc(p.material)}</div></div>` : ''}
+                ${p.dimensions ? `<div class="stat"><div class="k">Size</div><div class="v">${esc(p.dimensions)}</div></div>` : ''}
+                <div class="stat"><div class="k">Availability</div><div class="v">${p.stock != null ? (p.stock > 0 ? `${p.stock} in stock` : 'Out of stock') : esc(p.stockLabel || 'Made to order')}</div></div>
+              </div>
+              ${p.inStock ? `
+                <div style="margin-top:20px">
+                  ${colors.length ? `<div class="field"><label>Color</label><div class="swatches" id="colors">${colors.map((c, i) => `<button type="button" class="${i ? '' : 'on'}" data-c="${esc(c)}">${esc(c)}</button>`).join('')}</div></div>` : ''}
+                  <div class="field" style="max-width:120px"><label for="qty">Quantity</label><input id="qty" type="number" min="1" max="${max}" value="1"></div>
+                  <button class="btn" id="add">Add to cart</button>
+                </div>` : '<p class="notice info">This item is out of stock right now.</p>'}
+            </div>
+          </div>`;
+        $('.thumbs')?.addEventListener('click', (e) => {
+          if (e.target.tagName !== 'IMG') return;
+          $('#main-img').src = e.target.src;
+          for (const t of document.querySelectorAll('.thumbs img')) t.classList.toggle('on', t === e.target);
+        });
+        $('#colors')?.addEventListener('click', (e) => {
+          if (!e.target.dataset.c) return;
+          for (const b of document.querySelectorAll('#colors button')) b.classList.toggle('on', b === e.target);
+        });
+        $('#add')?.addEventListener('click', () => {
+          const quantity = Math.min(Math.max(1, parseInt($('#qty').value, 10) || 1), max);
+          addToCart({ type: 'product', productId: p.id, color: $('#colors .on')?.dataset.c || '', quantity });
+          toast(`Added ${quantity} × ${p.name} to your cart`);
+        });
+      } catch (e) {
+        $('main').innerHTML = `<div class="empty"><h2>Product not found</h2><p><a href="/">Back to the shop</a></p></div>`;
+      }
+    }
+  </script>
+</body>
+</html>

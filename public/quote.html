@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Instant quote</title>
+  <link rel="stylesheet" href="/css/site.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/vendor/three/build/three.module.js",
+        "three/addons/": "/vendor/three/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <main>
+    <h1 id="title"></h1>
+    <p class="muted" id="intro"></p>
+    <div class="quote-layout">
+      <section>
+        <div class="dropzone" id="drop" tabindex="0" role="button">
+          <strong>Drop your 3D file here</strong>
+          <span class="muted">or click to choose a file</span>
+          <div class="muted" id="drop-hint" style="margin-top:8px;font-size:.85rem"></div>
+          <input type="file" id="file" hidden>
+        </div>
+        <div id="viewer-wrap" class="hidden">
+          <div class="viewer" id="viewer">
+            <div class="loading" id="viewer-loading">Loading model…</div>
+            <div class="tools">
+              <button class="btn secondary small" id="v-reset" title="Reset view">Reset view</button>
+              <button class="btn secondary small" id="v-rotate" title="Spin">Spin</button>
+              <button class="btn secondary small" id="v-wire" title="Wireframe">Wireframe</button>
+              <button class="btn secondary small" id="v-volume" title="Show the printer's build volume">Build volume</button>
+            </div>
+            <div class="overlay">Drag to rotate · scroll to zoom · right-drag to pan</div>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:10px;flex-wrap:wrap">
+            <div><strong id="file-name"></strong></div>
+            <div style="display:flex;gap:10px;align-items:center">
+              <label for="unit" id="unit-label" style="margin:0">File units</label>
+              <select id="unit" style="width:auto">
+                <option value="mm">Millimeters</option>
+                <option value="cm">Centimeters</option>
+                <option value="in">Inches</option>
+              </select>
+              <button class="btn secondary small" id="change-file">Choose another file</button>
+            </div>
+          </div>
+          <div class="stats" id="stats"></div>
+        </div>
+        <div id="upload-error"></div>
+      </section>
+
+      <aside class="card" id="options-card">
+        <h2 style="font-size:1.25rem">Options</h2>
+        <div class="field"><label for="material">Material</label><select id="material"></select><div class="muted" id="material-desc" style="font-size:.85rem;margin-top:4px"></div></div>
+        <div class="field"><label>Color</label><div class="swatches" id="colors"></div></div>
+        <div class="row">
+          <div class="field"><label for="infill">Strength (infill)</label><select id="infill"></select></div>
+          <div class="field"><label for="layer">Detail (layer height)</label><select id="layer"></select></div>
+        </div>
+        <div class="field"><label for="finish">Finish</label><select id="finish"></select><div class="muted" id="finish-desc" style="font-size:.85rem;margin-top:4px"></div></div>
+        <div class="field" style="max-width:140px"><label for="qty">Quantity</label><input id="qty" type="number" min="1" value="1"></div>
+        <label class="check field" id="supports-row"><input type="checkbox" id="supports"> My model needs supports (overhangs)</label>
+        <label class="check field" id="rush-row"><input type="checkbox" id="rush"> <span id="rush-label"></span></label>
+
+        <div id="price-area" class="hidden">
+          <div class="muted">Your price</div>
+          <div class="total-box" id="total">—</div>
+          <div class="muted" id="per-part"></div>
+          <div id="fit-warning"></div>
+          <table class="breakdown" id="breakdown"></table>
+          <button class="btn block" id="add" style="margin-top:16px">Add to cart</button>
+          <p class="muted" style="font-size:.85rem" id="disclaimer"></p>
+        </div>
+        <p class="muted" id="price-placeholder">Upload a model to see your price.</p>
+      </aside>
+    </div>
+  </main>
+
+  <script type="module">
+    import { initPage, api, esc, money, addToCart, toast, $ } from '/js/common.js';
+    import { ModelViewer } from '/js/viewer.js';
+
+    const s = await initPage('quote');
+    if (s && !s.quoting.enabled) {
+      $('main').innerHTML = '<div class="empty"><h1>Instant quotes are not available right now</h1><p>Please check back soon.</p></div>';
+    } else if (s) {
+      const q = s.quoting;
+      $('#title').textContent = q.title;
+      $('#intro').textContent = q.intro;
+      $('#disclaimer').textContent = q.disclaimer;
+      const exts = q.allowedExtensions;
+      $('#file').accept = exts.map((e) => '.' + e).join(',');
+      $('#drop-hint').textContent = `${exts.map((e) => e.toUpperCase()).join(', ')} · up to ${q.maxFileSizeMB} MB`;
+      $('#unit').value = q.defaultUnit;
+      if (!q.allowUnitSelection) { $('#unit').classList.add('hidden'); $('#unit-label').classList.add('hidden'); }
+      $('#qty').max = q.maxQuantity;
+      if (!q.allowSupportsOption) $('#supports-row').classList.add('hidden');
+      if (!q.allowRush) $('#rush-row').classList.add('hidden');
+      $('#rush-label').textContent = s.pricing.rushLabel;
+
+      // ----- option controls -----
+      const opt = (v, label, sel) => `<option value="${esc(v)}" ${sel ? 'selected' : ''}>${esc(label)}</option>`;
+      $('#material').innerHTML = s.materials.map((m) => opt(m.id, m.name)).join('');
+      $('#infill').innerHTML = s.infillOptions.map((i) => opt(i.percent, i.label, i.isDefault)).join('');
+      $('#layer').innerHTML = s.layerHeights.map((l) => opt(l.mm, l.label, l.isDefault)).join('');
+      $('#finish').innerHTML = s.finishes.map((f) => opt(f.id, f.name + (f.pricePerPart || f.pricePerCm2 ? '' : ' (included)'))).join('');
+
+      let color = '';
+      const material = () => s.materials.find((m) => m.id === $('#material').value) || s.materials[0];
+      function renderColors() {
+        const m = material();
+        $('#material-desc').textContent = m?.description || '';
+        const colors = String(m?.colors || '').split(',').map((c) => c.trim()).filter(Boolean);
+        if (!colors.includes(color)) color = colors[0] || '';
+        $('#colors').innerHTML = colors.map((c) => `<button type="button" data-c="${esc(c)}" class="${c === color ? 'on' : ''}">${esc(c)}</button>`).join('');
+        viewer?.setColor(color);
+      }
+      function renderFinishDesc() {
+        $('#finish-desc').textContent = s.finishes.find((f) => f.id === $('#finish').value)?.description || '';
+      }
+
+      const options = () => ({
+        materialId: $('#material').value,
+        color,
+        infillPercent: Number($('#infill').value),
+        layerHeightMm: Number($('#layer').value),
+        finishId: $('#finish').value,
+        quantity: Math.min(Math.max(1, parseInt($('#qty').value, 10) || 1), q.maxQuantity),
+        supports: $('#supports').checked,
+        rush: $('#rush').checked,
+      });
+
+      // ----- upload + preview -----
+      let viewer = null;
+      let upload = null; // { uploadId, fileName, ext, metrics }
+      let currentFile = null;
+      let lastQuote = null;
+
+      const showError = (msg) => { $('#upload-error').innerHTML = msg ? `<div class="notice error">${esc(msg)}</div>` : ''; };
+
+      function renderStats(m) {
+        const fmt = (n, d = 1) => Number(n).toLocaleString(undefined, { maximumFractionDigits: d });
+        $('#stats').innerHTML = [
+          ['Size', `${m.sizeMm.map((v) => fmt(v)).join(' × ')} mm`],
+          ['Volume', `${fmt(m.volumeMm3 / 1000, 2)} cm³`],
+          ['Surface', `${fmt(m.areaMm2 / 100, 1)} cm²`],
+          ['Triangles', fmt(m.triangles, 0)],
+        ].map(([k, v]) => `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('');
+      }
+
+      async function handleFile(file) {
+        showError('');
+        const ext = file.name.split('.').pop().toLowerCase();
+        if (!exts.includes(ext)) return showError(`Please upload one of: ${exts.map((e) => '.' + e).join(', ')}.`);
+        if (file.size > q.maxFileSizeMB * 1024 * 1024) return showError(`That file is over the ${q.maxFileSizeMB} MB limit.`);
+        currentFile = file;
+        upload = null;
+        $('#drop').classList.add('hidden');
+        $('#viewer-wrap').classList.remove('hidden');
+        $('#viewer-loading').classList.remove('hidden');
+        $('#file-name').textContent = file.name;
+        $('#stats').innerHTML = '';
+        $('#price-area').classList.add('hidden');
+        $('#price-placeholder').textContent = 'Measuring your model…';
+        $('#price-placeholder').classList.remove('hidden');
+        const unitSelectable = ext !== '3mf' && q.allowUnitSelection;
+        $('#unit').disabled = !unitSelectable;
+        $('#unit').title = ext === '3mf' ? '3MF files include their own units' : '';
+
+        if (!viewer) {
+          viewer = new ModelViewer($('#viewer'), {
+            buildVolume: [s.printer.buildVolumeXmm, s.printer.buildVolumeYmm, s.printer.buildVolumeZmm],
+            background: s.appearance.surfaceColor,
+          });
+          viewer.setColor(color);
+        }
+
+        const fd = new FormData();
+        fd.append('file', file);
+        fd.append('unit', $('#unit').value);
+        fd.append('options', JSON.stringify(options()));
+
+        const preview = viewer.load(file, ext, $('#unit').value)
+          .catch(() => toast('The 3D preview could not be shown, but your quote still works.', 4000))
+          .finally(() => $('#viewer-loading').classList.add('hidden'));
+
+        try {
+          const res = await api('/api/quote/upload', { method: 'POST', body: fd });
+          if (currentFile !== file) return; // a newer file was chosen meanwhile
+          upload = res;
+          renderStats(res.metrics);
+          showQuote(res.quote);
+        } catch (e) {
+          showError(e.message);
+          $('#price-placeholder').textContent = 'Upload a model to see your price.';
+        }
+        await preview;
+      }
+
+      function showQuote(qt) {
+        lastQuote = qt;
+        $('#price-placeholder').classList.add('hidden');
+        $('#price-area').classList.remove('hidden');
+        $('#total').textContent = money(qt.lineTotal, s);
+        $('#per-part').textContent = `${money(qt.breakdown.unitPrice, s)} per part${qt.breakdown.discountPercent ? ` · ${qt.breakdown.discountPercent}% quantity discount` : ''}`;
+        $('#fit-warning').innerHTML = qt.fits ? '' :
+          `<div class="notice error">This model is bigger than our build volume (${s.printer.buildVolumeXmm} × ${s.printer.buildVolumeYmm} × ${s.printer.buildVolumeZmm} mm). Check the file units, or contact us about splitting it into parts.</div>`;
+        $('#add').disabled = !qt.fits;
+
+        const rows = [];
+        if (q.showEstimatedWeight) rows.push(['Estimated weight', `${qt.estimate.grams} g per part`]);
+        if (q.showEstimatedPrintTime) {
+          const h = Math.floor(qt.estimate.hours);
+          const m = Math.round((qt.estimate.hours - h) * 60);
+          rows.push(['Estimated print time', `${h ? `${h} h ` : ''}${m} min per part`]);
+        }
+        rows.push(['Ships in about', `${qt.estimate.turnaroundDays} business days`]);
+        if (q.showPriceBreakdown) {
+          const b = qt.breakdown;
+          rows.push(['Price per part', money(b.unitPrice, s)]);
+          rows.push(['Quantity', `${qt.options.quantity}${b.discountPercent ? ` (−${b.discountPercent}%)` : ''}`]);
+          if (b.setupFee) rows.push(['Setup fee', money(b.setupFee, s)]);
+          if (b.rushFee) rows.push(['Rush fee', money(b.rushFee, s)]);
+        }
+        $('#breakdown').innerHTML = rows.map(([k, v]) => `<tr><td class="muted">${esc(k)}</td><td>${esc(v)}</td></tr>`).join('');
+      }
+
+      let timer;
+      let seq = 0;
+      function reprice() {
+        if (!upload) return;
+        clearTimeout(timer);
+        timer = setTimeout(async () => {
+          const mine = ++seq;
+          try {
+            const qt = await api('/api/quote/price', { method: 'POST', body: { uploadId: upload.uploadId, options: options() } });
+            if (mine === seq) showQuote(qt);
+          } catch (e) {
+            showError(e.message);
+          }
+        }, 150);
+      }
+
+      // ----- events -----
+      const drop = $('#drop');
+      drop.addEventListener('click', () => $('#file').click());
+      drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') $('#file').click(); });
+      $('#file').addEventListener('change', () => { if ($('#file').files[0]) handleFile($('#file').files[0]); $('#file').value = ''; });
+      for (const ev of ['dragenter', 'dragover']) document.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add('over'); });
+      for (const ev of ['dragleave', 'drop']) document.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove('over'); });
+      document.addEventListener('drop', (e) => { const f = e.dataTransfer?.files?.[0]; if (f) handleFile(f); });
+
+      $('#change-file').addEventListener('click', () => $('#file').click());
+      $('#unit').addEventListener('change', () => currentFile && handleFile(currentFile));
+      $('#material').addEventListener('change', () => { renderColors(); reprice(); });
+      $('#colors').addEventListener('click', (e) => {
+        if (!e.target.dataset.c) return;
+        color = e.target.dataset.c;
+        renderColors();
+        reprice();
+      });
+      $('#finish').addEventListener('change', () => { renderFinishDesc(); reprice(); });
+      for (const id of ['#infill', '#layer', '#supports', '#rush']) $(id).addEventListener('change', reprice);
+      $('#qty').addEventListener('input', reprice);
+
+      $('#v-reset').addEventListener('click', () => viewer?.fit());
+      let spin = false, wire = false, vol = false;
+      $('#v-rotate').addEventListener('click', (e) => { spin = !spin; viewer?.setAutoRotate(spin); e.target.classList.toggle('on', spin); });
+      $('#v-wire').addEventListener('click', () => { wire = !wire; viewer?.setWireframe(wire); });
+      $('#v-volume').addEventListener('click', () => { vol = !vol; viewer?.showBuildVolume(vol); viewer?.fit(); });
+
+      $('#add').addEventListener('click', () => {
+        if (!upload || !lastQuote) return;
+        const o = options();
+        addToCart({ type: 'custom', uploadId: upload.uploadId, fileName: upload.fileName, quantity: o.quantity, options: o });
+        toast(`${upload.fileName} added to your cart`);
+        $('#add').textContent = 'Added ✓ — add again or choose another file';
+        setTimeout(() => { $('#add').textContent = 'Add to cart'; }, 3000);
+      });
+
+      renderColors();
+      renderFinishDesc();
+    }
+  </script>
+</body>
+</html>

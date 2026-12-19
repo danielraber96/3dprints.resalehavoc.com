@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cart</title>
+  <link rel="stylesheet" href="/css/site.css">
+</head>
+<body>
+  <main>
+    <h1>Your cart</h1>
+    <div class="cart-layout" id="layout">
+      <section class="card">
+        <div id="items"><p class="muted">Loading…</p></div>
+        <div id="problems"></div>
+      </section>
+      <aside class="card" id="checkout">
+        <h2 style="font-size:1.25rem">Checkout</h2>
+        <form id="form" novalidate>
+          <div class="field"><label for="shipping">Delivery</label><select id="shipping"></select></div>
+          <div id="summary"></div>
+          <hr style="border:0;border-top:1px solid var(--border);margin:16px 0">
+          <div class="field"><label for="name">Name</label><input id="name" autocomplete="name" required></div>
+          <div class="field"><label for="email">Email</label><input id="email" type="email" autocomplete="email" required></div>
+          <div class="field"><label for="phone">Phone <span id="phone-opt">(optional)</span></label><input id="phone" type="tel" autocomplete="tel"></div>
+          <div class="field" id="address-row"><label for="address">Shipping address</label><textarea id="address" rows="3" autocomplete="street-address"></textarea></div>
+          <div class="field" id="notes-row"><label for="notes">Notes for us (optional)</label><textarea id="notes" rows="2" placeholder="Orientation, deadlines, anything else"></textarea></div>
+          <label class="check field" id="terms-row"><input type="checkbox" id="terms"> <span>I accept the <a href="/terms" target="_blank">terms &amp; policies</a></span></label>
+          <p class="muted" style="font-size:.9rem" id="payment-note"></p>
+          <div id="form-error"></div>
+          <button class="btn block" id="place" type="submit">Place order</button>
+        </form>
+      </aside>
+    </div>
+  </main>
+  <script type="module">
+    import { initPage, api, esc, money, getCart, setCart, $ } from '/js/common.js';
+
+    const s = await initPage('cart');
+    if (s) {
+      const c = s.checkout;
+      $('#phone-opt').classList.toggle('hidden', c.requirePhone);
+      $('#notes-row').classList.toggle('hidden', !s.store.allowOrderNotes);
+      $('#terms-row').classList.toggle('hidden', !c.termsCheckboxRequired);
+      $('#payment-note').textContent = c.paymentInstructions;
+      if (!c.enabled) {
+        $('#form').innerHTML = '<p class="muted">Checkout is turned off right now. Please check back soon.</p>';
+      }
+
+      const shippingSel = c.enabled ? $('#shipping') : null;
+      if (shippingSel) {
+        shippingSel.innerHTML = s.shippingOptions.map((o) =>
+          `<option value="${esc(o.id)}">${esc(o.name)}${o.price ? ` · ${money(o.price, s)}` : ''}${o.estimatedDays ? ` · ${esc(o.estimatedDays)}` : ''}</option>`).join('');
+        shippingSel.value = localStorage.getItem('shop_shipping') || s.shippingOptions[0]?.id || '';
+        const toggleAddress = () => $('#address-row').classList.toggle('hidden', shippingSel.value === 'pickup' || !c.requireShippingAddress);
+        shippingSel.addEventListener('change', () => { localStorage.setItem('shop_shipping', shippingSel.value); toggleAddress(); refresh(); });
+        toggleAddress();
+      }
+
+      let priced = null;
+
+      function describe(i) {
+        const o = i.options;
+        return [o.materialName, o.color, o.infillLabel, o.layerLabel, o.finishName, o.supports && 'with supports', o.rush && 'RUSH']
+          .filter(Boolean).map(esc).join(' · ');
+      }
+
+      async function refresh() {
+        const cart = getCart();
+        if (!cart.length) {
+          $('#layout').innerHTML = `<div class="empty card" style="grid-column:1/-1"><h2>Your cart is empty</h2><p>${s.store.enabled ? '<a href="/">Browse the shop</a>' : ''}${s.store.enabled && s.quoting.enabled ? ' or ' : ''}${s.quoting.enabled ? '<a href="/quote">get an instant quote</a>' : ''}.</p></div>`;
+          return;
+        }
+        try {
+          priced = await api('/api/cart/price', { method: 'POST', body: { items: cart, shippingId: shippingSel?.value } });
+        } catch (e) {
+          $('#items').innerHTML = `<div class="notice error">${esc(e.message)}</div>`;
+          return;
+        }
+        $('#items').innerHTML = priced.items.map((i, idx) => `
+          <div class="cart-item">
+            ${i.type === 'product'
+              ? (i.image ? `<img class="thumb" src="${esc(i.image)}" alt="">` : '<div class="thumb">Print</div>')
+              : '<div class="thumb">3D file</div>'}
+            <div>
+              <div><strong>${esc(i.type === 'product' ? i.name : i.fileName)}</strong></div>
+              <div class="muted" style="font-size:.9rem">${i.type === 'product' ? `${esc(i.color)}${i.color ? ' · ' : ''}${money(i.unitPrice, s)} each` : `Custom print · ${describe(i)}`}</div>
+              <div style="display:flex;gap:8px;align-items:center;margin-top:6px">
+                <input class="qty" type="number" min="1" value="${i.quantity}" data-idx="${idx}" aria-label="Quantity">
+                <button class="btn secondary small" data-remove="${idx}">Remove</button>
+              </div>
+            </div>
+            <div class="price">${money(i.lineTotal, s)}</div>
+          </div>`).join('');
+        $('#problems').innerHTML = priced.problems.map((p) => `<div class="notice error">${esc(p)}</div>`).join('');
+
+        const t = priced.totals;
+        const line = (k, v, cls = '') => `<div class="summary-line ${cls}"><span>${esc(k)}</span><span>${v}</span></div>`;
+        $('#summary') && ($('#summary').innerHTML = [
+          line('Subtotal', money(t.subtotal, s)),
+          t.minimumAdjustment ? line(`Minimum order (${money(s.pricing.minimumOrderTotal, s)})`, money(t.minimumAdjustment, s)) : '',
+          line(t.shippingName, t.shipping ? money(t.shipping, s) : 'Free'),
+          t.tax ? line(`Tax (${s.pricing.taxRatePercent}%)`, money(t.tax, s)) : '',
+          line('Total', money(t.total, s), 'total'),
+          s.shipping.freeShippingOver > 0 && t.shipping > 0 ? `<p class="muted" style="font-size:.85rem">Free shipping on orders over ${money(s.shipping.freeShippingOver, s)}.</p>` : '',
+        ].join(''));
+        if ($('#place')) $('#place').disabled = priced.problems.length > 0;
+      }
+
+      $('#items').addEventListener('change', (e) => {
+        if (!e.target.classList.contains('qty')) return;
+        const cart = getCart();
+        const item = cart[Number(e.target.dataset.idx)];
+        if (!item) return;
+        const n = Math.max(1, parseInt(e.target.value, 10) || 1);
+        item.quantity = n;
+        if (item.options) item.options.quantity = n;
+        setCart(cart);
+        refresh();
+      });
+      $('#items').addEventListener('click', (e) => {
+        if (e.target.dataset.remove === undefined) return;
+        const cart = getCart();
+        cart.splice(Number(e.target.dataset.remove), 1);
+        setCart(cart);
+        refresh();
+      });
+
+      $('#form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        $('#form-error').innerHTML = '';
+        $('#place').disabled = true;
+        $('#place').textContent = 'Placing order…';
+        try {
+          const res = await api('/api/orders', {
+            method: 'POST',
+            body: {
+              items: getCart(),
+              shippingId: shippingSel.value,
+              customer: { name: $('#name').value, email: $('#email').value, phone: $('#phone').value, address: $('#address').value },
+              notes: $('#notes').value,
+              acceptedTerms: $('#terms').checked,
+            },
+          });
+          setCart([]);
+          $('main').innerHTML = `
+            <div class="card" style="max-width:640px;margin:40px auto;text-align:center">
+              <h1>Order ${esc(res.number)} received</h1>
+              <p>${esc(res.message)}</p>
+              <p class="price" style="font-size:1.4rem">Total: ${money(res.totals.total, s)}</p>
+              <p class="muted">${esc(res.paymentInstructions)}</p>
+              <p><a class="btn" href="/">Back to the shop</a></p>
+            </div>`;
+        } catch (err) {
+          $('#form-error').innerHTML = `<div class="notice error">${esc(err.message)}</div>`;
+          $('#place').disabled = false;
+          $('#place').textContent = 'Place order';
+        }
+      });
+
+      refresh();
+    }
+  </script>
+</body>
+</html>

@@ -1,0 +1,634 @@
+import { api, esc, $ } from '/js/common.js';
+
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+let publicSettings = null;
+
+const fmtMoney = (v) => {
+  const g = publicSettings?.general || { locale: 'en-US', currencyCode: 'USD' };
+  try { return new Intl.NumberFormat(g.locale, { style: 'currency', currency: g.currencyCode }).format(v); } catch { return Number(v).toFixed(2); }
+};
+const fmtDate = (iso) => new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+const fmtSize = (b) => (b > 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.ceil(b / 1024)} KB`);
+
+function flash(el, msg, kind = 'ok') {
+  el.innerHTML = msg ? `<div class="notice ${kind}" style="white-space:pre-line">${esc(msg)}</div>` : '';
+}
+
+// Wraps api() so a timed-out session sends you back to the login screen.
+async function call(url, opts) {
+  try {
+    return await api(url, opts);
+  } catch (e) {
+    if (/log in/i.test(e.message)) showAuth();
+    throw e;
+  }
+}
+
+// ======================= auth =======================
+
+async function start() {
+  const st = await api('/api/admin/status');
+  if (st.loggedIn) return showApp();
+  showAuth(st);
+}
+
+async function showAuth(st) {
+  st ||= await api('/api/admin/status');
+  $('#app').classList.add('hidden');
+  $('#auth').classList.remove('hidden');
+  const setup = st.setupNeeded;
+  $('#auth-title').textContent = setup ? 'Create your admin account' : 'Admin login';
+  $('#auth-intro').textContent = setup
+    ? (st.setupAllowedHere ? 'This account is the only way into the settings. Pick a password of at least 10 characters.' : 'No admin account exists yet. Open this page on the computer running the site, or run "npm run create-admin" there.')
+    : '';
+  $('#password2-row').classList.toggle('hidden', !setup);
+  $('#auth-submit').textContent = setup ? 'Create account' : 'Log in';
+  $('#auth-submit').disabled = setup && !st.setupAllowedHere;
+  $('#password').autocomplete = setup ? 'new-password' : 'current-password';
+
+  $('#auth-form').onsubmit = async (e) => {
+    e.preventDefault();
+    flash($('#auth-error'), '');
+    const body = { username: $('#username').value.trim(), password: $('#password').value };
+    try {
+      if (setup) {
+        if (body.password !== $('#password2').value) throw new Error('The passwords do not match.');
+        await api('/api/admin/setup', { method: 'POST', body });
+      } else {
+        await api('/api/admin/login', { method: 'POST', body });
+      }
+      $('#password').value = '';
+      $('#password2').value = '';
+      showApp();
+    } catch (err) {
+      flash($('#auth-error'), err.message, 'error');
+    }
+  };
+}
+
+async function showApp() {
+  $('#auth').classList.add('hidden');
+  $('#app').classList.remove('hidden');
+  publicSettings = await api('/api/public/settings');
+  const tab = location.hash.slice(1) || 'orders';
+  openTab(TABS[tab] ? tab : 'orders');
+}
+
+$('#logout').addEventListener('click', async () => {
+  await api('/api/admin/logout', { method: 'POST' });
+  location.hash = '';
+  showAuth();
+});
+
+// ======================= tabs =======================
+
+const TABS = { orders: renderOrders, products: renderProducts, uploads: renderUploads, settings: renderSettings, account: renderAccount };
+let leaveGuard = null; // returns true if it's OK to leave the current tab
+
+function openTab(name) {
+  if (leaveGuard && !leaveGuard()) return;
+  leaveGuard = null;
+  for (const b of $$('.admin-nav button[data-tab]')) b.classList.toggle('on', b.dataset.tab === name);
+  history.replaceState(null, '', `#${name}`);
+  window.onbeforeunload = null;
+  // A fresh element drops the previous tab's event listeners.
+  const old = $('#view');
+  const view = old.cloneNode(false);
+  old.replaceWith(view);
+  window.scrollTo(0, 0);
+  $('#view').innerHTML = '<p class="muted">Loading…</p>';
+  TABS[name]().catch((e) => { $('#view').innerHTML = `<div class="notice error">${esc(e.message)}</div>`; });
+}
+for (const b of $$('.admin-nav button[data-tab]')) b.addEventListener('click', () => openTab(b.dataset.tab));
+
+// ======================= orders =======================
+
+async function renderOrders() {
+  const [orders, full] = await Promise.all([call('/api/admin/orders'), call('/api/admin/settings')]);
+  const statuses = full.settings.orders.statuses;
+  const v = $('#view');
+  v.innerHTML = `
+    <div class="head"><h1>Orders</h1>
+      <input id="o-search" type="search" placeholder="Search orders" style="max-width:240px">
+      <select id="o-status" style="max-width:200px"><option value="">All statuses</option>${statuses.map((s) => `<option>${esc(s)}</option>`).join('')}</select>
+    </div>
+    <div class="wrap-x"><table class="list"><thead><tr><th>Order</th><th>Date</th><th>Customer</th><th>Items</th><th>Total</th><th>Status</th></tr></thead><tbody id="o-rows"></tbody></table></div>
+    <div id="o-detail"></div>`;
+
+  const rows = () => {
+    const q = $('#o-search').value.toLowerCase();
+    const st = $('#o-status').value;
+    const list = orders.filter((o) => (!st || o.status === st) && (!q || JSON.stringify([o.number, o.customer]).toLowerCase().includes(q)));
+    $('#o-rows').innerHTML = list.length ? list.map((o) => `
+      <tr class="click" data-id="${o.id}">
+        <td><strong>${esc(o.number)}</strong></td>
+        <td>${fmtDate(o.createdAt)}</td>
+        <td>${esc(o.customer.name)}<div class="muted" style="font-size:.85rem">${esc(o.customer.email)}</div></td>
+        <td>${o.items.reduce((a, i) => a + i.quantity, 0)}${o.items.some((i) => i.type === 'custom') ? ' <span class="badge">custom</span>' : ''}</td>
+        <td>${fmtMoney(o.totals.total)}</td>
+        <td><span class="status-pill">${esc(o.status)}</span></td>
+      </tr>`).join('') : '<tr><td colspan="6" class="muted">No orders yet.</td></tr>';
+  };
+  $('#o-search').addEventListener('input', rows);
+  $('#o-status').addEventListener('input', rows);
+  rows();
+
+  $('#o-rows').addEventListener('click', (e) => {
+    const tr = e.target.closest('tr[data-id]');
+    if (tr) showOrder(orders.find((o) => o.id === tr.dataset.id));
+  });
+
+  function showOrder(o) {
+    const d = $('#o-detail');
+    const c = o.customer;
+    const t = o.totals;
+    d.innerHTML = `
+      <div class="panel" style="margin-top:20px">
+        <div class="head"><h1 style="font-size:1.4rem">Order ${esc(o.number)}</h1>
+          <select id="od-status" style="max-width:220px">${statuses.map((s) => `<option ${s === o.status ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>
+          <button class="btn danger small" id="od-delete">Delete order</button>
+        </div>
+        <div class="row" style="align-items:start">
+          <div>
+            <h2>Customer</h2>
+            <div class="kv">
+              <div>Name</div><div>${esc(c.name)}</div>
+              <div>Email</div><div><a href="mailto:${esc(c.email)}?subject=${encodeURIComponent(`Order ${o.number}`)}">${esc(c.email)}</a></div>
+              ${c.phone ? `<div>Phone</div><div>${esc(c.phone)}</div>` : ''}
+              ${c.address ? `<div>Address</div><div style="white-space:pre-line">${esc(c.address)}</div>` : ''}
+              <div>Delivery</div><div>${esc(t.shippingName)}</div>
+              <div>Placed</div><div>${fmtDate(o.createdAt)}</div>
+            </div>
+            ${o.notes ? `<h2 style="margin-top:16px">Customer notes</h2><p style="white-space:pre-line">${esc(o.notes)}</p>` : ''}
+          </div>
+          <div>
+            <h2>Totals</h2>
+            <div class="kv">
+              <div>Subtotal</div><div>${fmtMoney(t.subtotal)}</div>
+              ${t.minimumAdjustment ? `<div>Minimum order adj.</div><div>${fmtMoney(t.minimumAdjustment)}</div>` : ''}
+              <div>Shipping</div><div>${fmtMoney(t.shipping)}</div>
+              ${t.tax ? `<div>Tax</div><div>${fmtMoney(t.tax)}</div>` : ''}
+              <div><strong>Total</strong></div><div><strong>${fmtMoney(t.total)}</strong></div>
+            </div>
+            <h2 style="margin-top:16px">History</h2>
+            ${o.history.map((h) => `<div class="muted" style="font-size:.9rem">${fmtDate(h.at)}: ${esc(h.status)}</div>`).join('')}
+          </div>
+        </div>
+        <h2 style="margin-top:20px">Items</h2>
+        <div class="wrap-x"><table class="list"><thead><tr><th>Item</th><th>Details</th><th>Qty</th><th>Line total</th><th></th></tr></thead><tbody>
+          ${o.items.map((i) => i.type === 'custom' ? `
+            <tr><td><strong>${esc(i.fileName)}</strong><div class="muted" style="font-size:.85rem">Custom print</div></td>
+              <td style="font-size:.88rem">${esc([i.options.materialName, i.options.color, i.options.infillLabel, i.options.layerLabel, i.options.finishName, i.options.supports && 'supports', i.options.rush && 'RUSH'].filter(Boolean).join(' · '))}
+                <div class="muted">~${i.estimate.grams} g · ~${i.estimate.hours} h each · ${fmtMoney(i.breakdown.unitPrice)} each</div></td>
+              <td>${i.quantity}</td><td>${fmtMoney(i.lineTotal)}</td>
+              <td><a class="btn secondary small" href="/api/admin/uploads/${encodeURIComponent(i.uploadId)}/download">Download file</a></td></tr>` : `
+            <tr><td><strong>${esc(i.name)}</strong><div class="muted" style="font-size:.85rem">Store item</div></td>
+              <td>${esc(i.color)}</td><td>${i.quantity}</td><td>${fmtMoney(i.lineTotal)}</td><td></td></tr>`).join('')}
+        </tbody></table></div>
+        <div class="field" style="margin-top:16px"><label for="od-notes">Private notes (only you see these)</label><textarea id="od-notes" rows="3">${esc(o.adminNotes)}</textarea></div>
+        <button class="btn" id="od-save">Save</button> <span id="od-msg"></span>
+      </div>`;
+    d.scrollIntoView({ behavior: 'smooth' });
+
+    $('#od-save').addEventListener('click', async () => {
+      try {
+        const updated = await call(`/api/admin/orders/${o.id}`, { method: 'PUT', body: { status: $('#od-status').value, adminNotes: $('#od-notes').value } });
+        Object.assign(o, updated);
+        rows();
+        showOrder(o);
+        $('#od-msg').textContent = 'Saved.';
+      } catch (e) { $('#od-msg').textContent = e.message; }
+    });
+    $('#od-delete').addEventListener('click', async () => {
+      if (!confirm(`Delete order ${o.number}? This can't be undone.`)) return;
+      await call(`/api/admin/orders/${o.id}`, { method: 'DELETE' });
+      orders.splice(orders.indexOf(o), 1);
+      d.innerHTML = '';
+      rows();
+    });
+  }
+}
+
+// ======================= products =======================
+
+async function renderProducts() {
+  const products = await call('/api/admin/products');
+  const v = $('#view');
+  v.innerHTML = `
+    <div class="head"><h1>Products</h1><button class="btn" id="p-new">Add product</button></div>
+    <div id="p-editor"></div>
+    <div class="wrap-x"><table class="list"><thead><tr><th></th><th>Name</th><th>Category</th><th>Price</th><th>Stock</th><th>Status</th></tr></thead><tbody id="p-rows"></tbody></table></div>`;
+
+  const rows = () => {
+    const sorted = [...products].sort((a, b) => (a.sortOrder - b.sortOrder) || a.name.localeCompare(b.name));
+    $('#p-rows').innerHTML = sorted.length ? sorted.map((p) => `
+      <tr class="click" data-id="${p.id}">
+        <td>${p.images[0] ? `<img src="${esc(p.images[0])}" alt="">` : ''}</td>
+        <td><strong>${esc(p.name)}</strong>${p.featured ? ' <span class="badge hot">Featured</span>' : ''}</td>
+        <td>${esc(p.category)}</td>
+        <td>${fmtMoney(p.price)}</td>
+        <td>${p.stock == null ? '<span class="muted">Unlimited</span>' : p.stock}</td>
+        <td>${p.active ? 'Visible' : '<span class="muted">Hidden</span>'}</td>
+      </tr>`).join('') : '<tr><td colspan="6" class="muted">No products yet. Add your first print.</td></tr>';
+  };
+  rows();
+
+  $('#p-new').addEventListener('click', () => edit(null));
+  $('#p-rows').addEventListener('click', (e) => {
+    const tr = e.target.closest('tr[data-id]');
+    if (tr) edit(products.find((p) => p.id === tr.dataset.id));
+  });
+
+  function edit(p) {
+    const isNew = !p;
+    p = p ? structuredClone(p) : { name: '', description: '', category: '', price: 0, compareAtPrice: null, stock: null, colors: '', material: '', dimensions: '', images: [], featured: false, active: true, sortOrder: 0 };
+    const box = $('#p-editor');
+    const f = (id, label, value, type = 'text', extra = '') => `<div class="field"><label for="${id}">${label}</label><input id="${id}" type="${type}" value="${esc(value ?? '')}" ${extra}></div>`;
+    box.innerHTML = `
+      <form class="panel" id="p-form">
+        <h2>${isNew ? 'New product' : `Edit ${esc(p.name)}`}</h2>
+        <div class="row">
+          ${f('pf-name', 'Name', p.name, 'text', 'required')}
+          ${f('pf-category', 'Category', p.category)}
+          ${f('pf-price', 'Price', p.price, 'number', 'step="0.01" min="0" required')}
+          ${f('pf-compare', 'Compare-at price (shows as a sale)', p.compareAtPrice, 'number', 'step="0.01" min="0"')}
+          ${f('pf-stock', 'Stock (blank = unlimited / made to order)', p.stock, 'number', 'step="1"')}
+          ${f('pf-sort', 'Sort order (lower shows first)', p.sortOrder, 'number', 'step="1"')}
+          ${f('pf-material', 'Material', p.material)}
+          ${f('pf-dimensions', 'Size / dimensions', p.dimensions)}
+        </div>
+        ${f('pf-colors', 'Colors customers can pick (comma separated)', p.colors)}
+        <div class="field"><label for="pf-desc">Description</label><textarea id="pf-desc" rows="5">${esc(p.description)}</textarea></div>
+        <div class="field"><label>Photos (the first one is the main photo)</label>
+          <div class="image-list" id="pf-images"></div>
+          <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">
+            <label class="btn secondary small" style="margin:0;color:var(--text)">Upload photos<input type="file" id="pf-upload" accept="image/*" multiple hidden></label>
+            <input id="pf-url" placeholder="…or paste an image URL" style="max-width:320px"><button type="button" class="btn secondary small" id="pf-add-url">Add URL</button>
+          </div>
+        </div>
+        <label class="check field"><input type="checkbox" id="pf-active" ${p.active ? 'checked' : ''}> Visible in the shop</label>
+        <label class="check field"><input type="checkbox" id="pf-featured" ${p.featured ? 'checked' : ''}> Featured</label>
+        <div id="pf-msg"></div>
+        <div style="display:flex;gap:10px">
+          <button class="btn">${isNew ? 'Add product' : 'Save changes'}</button>
+          <button type="button" class="btn secondary" id="pf-cancel">Cancel</button>
+          ${isNew ? '' : '<button type="button" class="btn danger" id="pf-delete" style="margin-left:auto">Delete</button>'}
+        </div>
+      </form>`;
+    box.scrollIntoView({ behavior: 'smooth' });
+
+    const drawImages = () => {
+      $('#pf-images').innerHTML = p.images.map((u, i) => `<div class="img"><img src="${esc(u)}" alt="" title="Click to make main photo" data-main="${i}"><button type="button" data-del="${i}" title="Remove">×</button></div>`).join('');
+    };
+    drawImages();
+    $('#pf-images').addEventListener('click', (e) => {
+      if (e.target.dataset.del) { p.images.splice(Number(e.target.dataset.del), 1); drawImages(); }
+      else if (e.target.dataset.main) { const [img] = p.images.splice(Number(e.target.dataset.main), 1); p.images.unshift(img); drawImages(); }
+    });
+    $('#pf-upload').addEventListener('change', async (e) => {
+      const fd = new FormData();
+      for (const file of e.target.files) fd.append('images', file);
+      try {
+        const { urls } = await call('/api/admin/media', { method: 'POST', body: fd });
+        p.images.push(...urls);
+        drawImages();
+      } catch (err) { flash($('#pf-msg'), err.message, 'error'); }
+      e.target.value = '';
+    });
+    $('#pf-add-url').addEventListener('click', () => {
+      const u = $('#pf-url').value.trim();
+      if (/^(https?:\/\/|\/)/.test(u)) { p.images.push(u); $('#pf-url').value = ''; drawImages(); }
+      else flash($('#pf-msg'), 'Enter a link starting with https://', 'error');
+    });
+    $('#pf-cancel').addEventListener('click', () => { box.innerHTML = ''; });
+    $('#pf-delete')?.addEventListener('click', async () => {
+      if (!confirm(`Delete ${p.name}?`)) return;
+      await call(`/api/admin/products/${p.id}`, { method: 'DELETE' });
+      products.splice(products.findIndex((x) => x.id === p.id), 1);
+      box.innerHTML = '';
+      rows();
+    });
+    $('#p-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const body = {
+        name: $('#pf-name').value, category: $('#pf-category').value, price: $('#pf-price').value,
+        compareAtPrice: $('#pf-compare').value, stock: $('#pf-stock').value, sortOrder: $('#pf-sort').value,
+        material: $('#pf-material').value, dimensions: $('#pf-dimensions').value, colors: $('#pf-colors').value,
+        description: $('#pf-desc').value, images: p.images, active: $('#pf-active').checked, featured: $('#pf-featured').checked,
+      };
+      try {
+        const saved = isNew
+          ? await call('/api/admin/products', { method: 'POST', body })
+          : await call(`/api/admin/products/${p.id}`, { method: 'PUT', body });
+        const i = products.findIndex((x) => x.id === saved.id);
+        if (i >= 0) products[i] = saved; else products.push(saved);
+        box.innerHTML = '';
+        rows();
+      } catch (err) { flash($('#pf-msg'), err.message, 'error'); }
+    });
+  }
+}
+
+// ======================= uploads =======================
+
+async function renderUploads() {
+  const uploads = await call('/api/admin/uploads');
+  $('#view').innerHTML = `
+    <div class="head"><h1>Uploaded files</h1></div>
+    <p class="muted">Every model customers uploaded for a quote. Files that never became part of an order are removed after the number of days set under Settings → Quoting.</p>
+    <div class="wrap-x"><table class="list"><thead><tr><th>File</th><th>Uploaded</th><th>Size</th><th>Dimensions (mm)</th><th>Volume</th><th>Order</th><th></th></tr></thead><tbody>
+      ${uploads.length ? uploads.map((u) => `
+        <tr>
+          <td><strong>${esc(u.fileName)}</strong><div class="muted" style="font-size:.8rem">${u.ext.toUpperCase()}${u.ext !== '3mf' ? `, in ${esc(u.unit)}` : ''}</div></td>
+          <td>${fmtDate(u.createdAt)}</td>
+          <td>${fmtSize(u.size)}</td>
+          <td>${u.metrics.sizeMm.map((n) => n.toFixed(1)).join(' × ')}</td>
+          <td>${(u.metrics.volumeMm3 / 1000).toFixed(2)} cm³</td>
+          <td>${u.orderId ? '<span class="badge hot">Ordered</span>' : '<span class="muted">Quote only</span>'}</td>
+          <td><a class="btn secondary small" href="/api/admin/uploads/${encodeURIComponent(u.id)}/download">Download</a></td>
+        </tr>`).join('') : '<tr><td colspan="7" class="muted">No uploads yet.</td></tr>'}
+    </tbody></table></div>`;
+}
+
+// ======================= account =======================
+
+async function renderAccount() {
+  const st = await call('/api/admin/status');
+  $('#view').innerHTML = `
+    <div class="head"><h1>Account</h1></div>
+    <form class="panel" id="acc" style="max-width:460px">
+      <h2>Login details</h2>
+      <div class="field"><label for="acc-user">Username</label><input id="acc-user" value="${esc(st.username)}" autocomplete="username"></div>
+      <div class="field"><label for="acc-new">New password (leave blank to keep)</label><input id="acc-new" type="password" autocomplete="new-password"></div>
+      <div class="field"><label for="acc-new2">Repeat new password</label><input id="acc-new2" type="password" autocomplete="new-password"></div>
+      <div class="field"><label for="acc-cur">Current password</label><input id="acc-cur" type="password" autocomplete="current-password" required></div>
+      <div id="acc-msg"></div>
+      <button class="btn">Save</button>
+      <p class="muted" style="font-size:.85rem">Saving logs out every other device. Forgot your password? Run <code>npm run create-admin</code> on the computer running the site.</p>
+    </form>`;
+  $('#acc').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      if ($('#acc-new').value !== $('#acc-new2').value) throw new Error('The new passwords do not match.');
+      await call('/api/admin/account', { method: 'POST', body: { username: $('#acc-user').value, newPassword: $('#acc-new').value, currentPassword: $('#acc-cur').value } });
+      for (const id of ['#acc-new', '#acc-new2', '#acc-cur']) $(id).value = '';
+      flash($('#acc-msg'), 'Saved.');
+    } catch (err) { flash($('#acc-msg'), err.message, 'error'); }
+  });
+}
+
+// ======================= settings =======================
+
+const SECTION_TITLES = {
+  general: 'General', appearance: 'Appearance', announcement: 'Announcement bar', store: 'Shop', quoting: 'Quoting',
+  pricing: 'Pricing', printer: 'Printer', materials: 'Materials', infillOptions: 'Infill options', layerHeights: 'Layer heights',
+  finishes: 'Finishes', shipping: 'Shipping', checkout: 'Checkout', orders: 'Orders', notifications: 'Email notifications',
+  security: 'Security', seo: 'Search engines (SEO)', social: 'Social links', legal: 'Terms & policies',
+};
+const SELECTS = {
+  'quoting.defaultUnit': [['mm', 'Millimeters'], ['cm', 'Centimeters'], ['in', 'Inches']],
+  'store.defaultSort': [['featured', 'Featured'], ['newest', 'Newest'], ['price-asc', 'Price: low to high'], ['price-desc', 'Price: high to low'], ['name', 'Name']],
+};
+const LABEL_FIXES = { mm: 'mm', mb: 'MB', gcm3: '(g/cm³)', kg: 'kg', cm2: 'cm²', mm3: 'mm³', url: 'URL', px: '(px)', css: 'CSS', smtp: 'SMTP', seo: 'SEO', id: 'ID', xmm: 'X (mm)', ymm: 'Y (mm)', zmm: 'Z (mm)', sec: 'second', tpu: 'TPU' };
+
+function labelFor(key) {
+  const words = key.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').split(' ');
+  const out = words.map((w) => LABEL_FIXES[w.toLowerCase()] || w.toLowerCase()).join(' ').replace(/ per /g, ' per ');
+  return out.charAt(0).toUpperCase() + out.slice(1);
+}
+
+const isLongText = (key) => key !== 'fromAddress' && /(text|message|css|description|intro|disclaimer|instructions|address|subtitle)$/i.test(key);
+const isColor = (key) => /color$/i.test(key);
+
+function getAt(obj, path) { return path.reduce((o, k) => o?.[k], obj); }
+function setAt(obj, path, value) {
+  const last = path[path.length - 1];
+  getAt(obj, path.slice(0, -1))[last] = value;
+}
+
+async function renderSettings() {
+  const meta = await call('/api/admin/settings');
+  let draft = structuredClone(meta.settings);
+  let dirty = false;
+  const v = $('#view');
+
+  leaveGuard = () => !dirty || confirm('You have unsaved settings. Leave without saving?');
+  window.onbeforeunload = () => (dirty ? true : undefined);
+
+  const markDirty = (on = true) => {
+    dirty = on;
+    const st = $('#sb-status');
+    st.textContent = on ? 'Unsaved changes' : 'All changes saved';
+    st.classList.toggle('dirty', on);
+  };
+
+  function fieldHtml(path, value) {
+    const key = path[path.length - 1];
+    const p = path.join('.');
+    const id = `s-${p.replace(/\W/g, '-')}`;
+    const help = meta.help[p] ? `<div class="help">${esc(meta.help[p])}</div>` : '';
+    if (typeof value === 'boolean') {
+      return `<div class="field"><label class="check"><input type="checkbox" id="${id}" data-path="${esc(JSON.stringify(path))}" ${value ? 'checked' : ''}> ${esc(labelFor(key))}</label>${help}</div>`;
+    }
+    let input;
+    if (SELECTS[p]) {
+      input = `<select id="${id}" data-path="${esc(JSON.stringify(path))}">${SELECTS[p].map(([val, l]) => `<option value="${val}" ${val === value ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+    } else if (p === 'orders.defaultStatus') {
+      input = `<select id="${id}" data-path="${esc(JSON.stringify(path))}">${draft.orders.statuses.map((s) => `<option ${s === value ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>`;
+    } else if (Array.isArray(value)) {
+      input = `<input id="${id}" data-path="${esc(JSON.stringify(path))}" data-list="1" value="${esc(value.join(', '))}">`;
+    } else if (typeof value === 'number') {
+      input = `<input id="${id}" type="number" step="any" data-path="${esc(JSON.stringify(path))}" value="${value}">`;
+    } else if (isColor(key)) {
+      input = `<div class="color-input"><input type="color" data-mirror="${id}" value="${/^#[0-9a-f]{6}$/i.test(value) ? value : '#000000'}"><input id="${id}" data-path="${esc(JSON.stringify(path))}" value="${esc(value)}"></div>`;
+    } else if (isLongText(key)) {
+      return `<div class="field wide"><label for="${id}">${esc(labelFor(key))}</label><textarea id="${id}" rows="${key === 'customCss' ? 6 : 3}" data-path="${esc(JSON.stringify(path))}">${esc(value)}</textarea>${help}</div>`;
+    } else {
+      input = `<input id="${id}" type="${/password/i.test(key) ? 'password' : /email/i.test(key) ? 'email' : 'text'}" autocomplete="off" data-path="${esc(JSON.stringify(path))}" value="${esc(value)}">`;
+    }
+    return `<div class="field"><label for="${id}">${esc(labelFor(key))}</label>${input}${help}</div>`;
+  }
+
+  function tableHtml(path, rows, title) {
+    const p = path.join('.');
+    const template = meta.rowTemplates[p] || rows[0] || {};
+    const cols = Object.keys(template);
+    const cell = (rowPath, key, val) => {
+      const dp = esc(JSON.stringify([...rowPath, key]));
+      if (typeof template[key] === 'boolean') return `<input type="checkbox" data-path="${dp}" ${val ? 'checked' : ''}>`;
+      if (typeof template[key] === 'number') return `<input type="number" step="any" data-path="${dp}" value="${val}" style="width:100px">`;
+      if (/description|colors/i.test(key)) return `<textarea rows="2" data-path="${dp}">${esc(val)}</textarea>`;
+      return `<input data-path="${dp}" value="${esc(val)}" style="${key === 'id' ? 'width:110px' : ''}">`;
+    };
+    return `
+      <div class="subtable">
+        ${title ? `<h3>${esc(title)}</h3>` : ''}
+        ${meta.help[p] ? `<div class="help" style="margin-bottom:6px">${esc(meta.help[p])}</div>` : ''}
+        <div class="wrap-x"><table class="edit">
+          <thead><tr>${cols.map((c) => `<th>${esc(labelFor(c))}</th>`).join('')}<th></th></tr></thead>
+          <tbody>${rows.map((row, i) => `<tr>${cols.map((c) => `<td>${cell([...path, i], c, row[c] ?? template[c])}</td>`).join('')}
+            <td style="white-space:nowrap">
+              <button type="button" class="btn secondary small" data-move='${esc(JSON.stringify({ path, i, d: -1 }))}' title="Move up" ${i === 0 ? 'disabled' : ''}>↑</button>
+              <button type="button" class="btn secondary small" data-move='${esc(JSON.stringify({ path, i, d: 1 }))}' title="Move down" ${i === rows.length - 1 ? 'disabled' : ''}>↓</button>
+              <button type="button" class="btn secondary small" data-remove='${esc(JSON.stringify({ path, i }))}' title="Remove">Remove</button>
+            </td></tr>`).join('')}</tbody>
+        </table></div>
+        <button type="button" class="btn secondary small" style="margin-top:6px" data-add='${esc(JSON.stringify(path))}'>+ Add row</button>
+      </div>`;
+  }
+
+  function sectionHtml(key) {
+    const value = draft[key];
+    let body;
+    if (Array.isArray(value)) {
+      body = tableHtml([key], value);
+    } else {
+      body = Object.entries(value).map(([k, val]) => {
+        if (Array.isArray(val) && (val.length ? typeof val[0] === 'object' : meta.rowTemplates[`${key}.${k}`])) return tableHtml([key, k], val, labelFor(k));
+        return fieldHtml([key, k], val);
+      }).join('');
+    }
+    const extra = key === 'notifications'
+      ? `<div class="wide" style="display:flex;gap:8px;align-items:end;margin-top:8px"><div class="field" style="margin:0;flex:1;max-width:320px"><label for="test-to">Send a test email to</label><input id="test-to" type="email" value="${esc(draft.notifications.notifyAdminEmail)}"></div><button type="button" class="btn secondary" id="test-email">Send test</button><span id="test-msg" class="muted"></span></div><p class="help wide">Save your settings before sending a test.</p>`
+      : '';
+    return `
+      <section class="panel settings-section" id="sec-${key}">
+        <div class="section-head"><h2>${esc(SECTION_TITLES[key] || labelFor(key))}</h2>
+          <button type="button" class="btn secondary small" data-reset="${key}">Reset to defaults</button></div>
+        <div class="fields">${body}${extra}</div>
+      </section>`;
+  }
+
+  function draw() {
+    const keys = Object.keys(meta.defaults);
+    const scroll = window.scrollY;
+    v.innerHTML = `
+      <div class="head"><h1>Settings</h1>
+        <button type="button" class="btn secondary small" id="export">Download backup</button>
+        <label class="btn secondary small" style="margin:0;color:var(--text)">Restore backup<input type="file" id="import" accept="application/json,.json" hidden></label>
+        <button type="button" class="btn secondary small" id="reset-all">Reset everything</button>
+      </div>
+      <div id="settings-msg"></div>
+      <div class="settings-layout">
+        <nav class="settings-sections">${keys.map((k) => `<a href="#settings" data-jump="${k}">${esc(SECTION_TITLES[k] || labelFor(k))}</a>`).join('')}</nav>
+        <form id="settings-form" novalidate>${keys.map(sectionHtml).join('')}</form>
+      </div>
+      <div class="savebar"><span class="status" id="sb-status"></span>
+        <button type="button" class="btn secondary" id="discard">Discard changes</button>
+        <button type="button" class="btn" id="save">Save settings</button></div>`;
+    markDirty(dirty);
+    window.scrollTo(0, scroll);
+  }
+  draw();
+
+  // keep the draft in step with the form
+  v.addEventListener('input', (e) => {
+    const t = e.target;
+    if (t.dataset.mirror) {
+      const target = $(`#${t.dataset.mirror}`);
+      target.value = t.value;
+      target.dispatchEvent(new Event('input', { bubbles: true }));
+      return;
+    }
+    if (!t.dataset.path) return;
+    const path = JSON.parse(t.dataset.path);
+    let val;
+    if (t.type === 'checkbox') val = t.checked;
+    else if (t.type === 'number') val = t.value === '' ? 0 : Number(t.value);
+    else if (t.dataset.list) val = t.value.split(',').map((x) => x.trim()).filter(Boolean);
+    else val = t.value;
+    setAt(draft, path, val);
+    if (isColor(path[path.length - 1]) && /^#[0-9a-f]{6}$/i.test(val)) {
+      const picker = t.parentElement.querySelector('input[type="color"]');
+      if (picker) picker.value = val;
+    }
+    markDirty();
+  });
+  v.addEventListener('change', (e) => {
+    // a new status list changes the default-status choices
+    if (e.target.dataset.path === JSON.stringify(['orders', 'statuses'])) draw();
+  });
+
+  v.addEventListener('click', async (e) => {
+    const t = e.target;
+    if (t.dataset.jump) {
+      e.preventDefault();
+      $(`#sec-${t.dataset.jump}`).scrollIntoView({ behavior: 'smooth' });
+    } else if (t.dataset.add) {
+      const path = JSON.parse(t.dataset.add);
+      getAt(draft, path).push(structuredClone(meta.rowTemplates[path.join('.')] || {}));
+      markDirty(); draw();
+    } else if (t.dataset.remove) {
+      const { path, i } = JSON.parse(t.dataset.remove);
+      getAt(draft, path).splice(i, 1);
+      markDirty(); draw();
+    } else if (t.dataset.move) {
+      const { path, i, d } = JSON.parse(t.dataset.move);
+      const list = getAt(draft, path);
+      [list[i], list[i + d]] = [list[i + d], list[i]];
+      markDirty(); draw();
+    } else if (t.dataset.reset) {
+      if (!confirm(`Reset "${SECTION_TITLES[t.dataset.reset]}" to its defaults? This is saved right away.`)) return;
+      const res = await call('/api/admin/settings/reset', { method: 'POST', body: { section: t.dataset.reset } });
+      const keepDirty = dirty;
+      draft[t.dataset.reset] = res.settings[t.dataset.reset];
+      meta.settings = res.settings;
+      dirty = keepDirty;
+      draw();
+      flash($('#settings-msg'), `${SECTION_TITLES[t.dataset.reset]} reset to defaults.`);
+    } else if (t.id === 'reset-all') {
+      if (!confirm('Reset ALL settings to their defaults? Products, orders and your login are kept.')) return;
+      const res = await call('/api/admin/settings/reset', { method: 'POST', body: {} });
+      meta.settings = res.settings;
+      draft = structuredClone(res.settings);
+      dirty = false;
+      draw();
+      flash($('#settings-msg'), 'All settings reset to defaults.');
+    } else if (t.id === 'save') {
+      try {
+        const res = await call('/api/admin/settings', { method: 'PUT', body: draft });
+        meta.settings = res.settings;
+        draft = structuredClone(res.settings);
+        dirty = false;
+        draw();
+        publicSettings = await api('/api/public/settings');
+        flash($('#settings-msg'), 'Settings saved. The site is using them now.');
+      } catch (err) {
+        flash($('#settings-msg'), err.message, 'error');
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else if (t.id === 'discard') {
+      draft = structuredClone(meta.settings);
+      dirty = false;
+      draw();
+    } else if (t.id === 'export') {
+      location.href = '/api/admin/backup';
+    } else if (t.id === 'test-email') {
+      $('#test-msg').textContent = 'Sending…';
+      try {
+        await call('/api/admin/settings/test-email', { method: 'POST', body: { to: $('#test-to').value } });
+        $('#test-msg').textContent = 'Sent. Check your inbox.';
+      } catch (err) { $('#test-msg').textContent = err.message; }
+    }
+  });
+
+  v.addEventListener('change', async (e) => {
+    if (e.target.id !== 'import' || !e.target.files[0]) return;
+    try {
+      const backup = JSON.parse(await e.target.files[0].text());
+      const withProducts = Array.isArray(backup.products) && backup.products.length
+        && confirm(`Also replace your products with the ${backup.products.length} in this backup? Cancel restores settings only.`);
+      await call(`/api/admin/restore${withProducts ? '?products=1' : ''}`, { method: 'POST', body: backup });
+      const fresh = await call('/api/admin/settings');
+      meta.settings = fresh.settings;
+      draft = structuredClone(fresh.settings);
+      dirty = false;
+      draw();
+      flash($('#settings-msg'), 'Backup restored.');
+    } catch (err) {
+      flash($('#settings-msg'), `Could not restore: ${err.message}`, 'error');
+    }
+  });
+}
+
+start();

@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Admin</title>
+  <link rel="stylesheet" href="/css/site.css">
+  <link rel="stylesheet" href="/admin/admin.css">
+</head>
+<body>
+  <div id="auth" class="auth hidden">
+    <form class="card" id="auth-form">
+      <h1 id="auth-title">Admin login</h1>
+      <p class="muted" id="auth-intro"></p>
+      <div class="field"><label for="username">Username</label><input id="username" autocomplete="username" required></div>
+      <div class="field"><label for="password">Password</label><input id="password" type="password" autocomplete="current-password" required></div>
+      <div class="field hidden" id="password2-row"><label for="password2">Repeat password</label><input id="password2" type="password" autocomplete="new-password"></div>
+      <div id="auth-error"></div>
+      <button class="btn block" id="auth-submit">Log in</button>
+      <p style="margin-top:16px"><a href="/">← Back to the site</a></p>
+    </form>
+  </div>
+
+  <div id="app" class="admin hidden">
+    <aside class="admin-nav">
+      <div class="admin-brand">Admin</div>
+      <button data-tab="orders" class="on">Orders</button>
+      <button data-tab="products">Products</button>
+      <button data-tab="uploads">Uploaded files</button>
+      <button data-tab="settings">Settings</button>
+      <button data-tab="account">Account</button>
+      <div class="spacer"></div>
+      <a href="/" target="_blank">View site ↗</a>
+      <button id="logout">Log out</button>
+    </aside>
+    <main class="admin-main" id="view"></main>
+  </div>
+
+  <script type="module" src="/admin/admin.js"></script>
+</body>
+</html>

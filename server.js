@@ -1,0 +1,560 @@
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const express = require('express');
+const cookieSession = require('cookie-session');
+const multer = require('multer');
+const bcrypt = require('bcryptjs');
+
+const store = require('./lib/store');
+const { analyze, MeshError } = require('./lib/mesh');
+const { quotePart, orderTotals, shippingOptions, QuoteError, money } = require('./lib/quote');
+const { sanitizeSettings, validateSettings } = require('./lib/sanitize');
+const { DEFAULT_SETTINGS, ROW_TEMPLATES, HELP } = require('./lib/defaults');
+const mailer = require('./lib/mailer');
+
+const PORT = Number(process.env.PORT) || 3000;
+const HOST = process.env.HOST || '0.0.0.0';
+
+const db = store.load();
+const settings = () => store.get().settings;
+
+const app = express();
+app.disable('x-powered-by');
+if (process.env.TRUST_PROXY) app.set('trust proxy', process.env.TRUST_PROXY);
+
+app.use((req, res, next) => {
+  res.set('X-Content-Type-Options', 'nosniff');
+  res.set('Referrer-Policy', 'same-origin');
+  res.set('X-Frame-Options', 'SAMEORIGIN');
+  next();
+});
+app.use(express.json({ limit: '2mb' }));
+app.use(
+  cookieSession({
+    name: 'shop_admin',
+    keys: [db.sessionSecret],
+    httpOnly: true,
+    sameSite: 'strict',
+    secure: process.env.COOKIE_SECURE === '1',
+  })
+);
+
+// ---------- helpers ----------
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+function requireAdmin(req, res, next) {
+  const d = store.get();
+  const s = req.session;
+  if (!d.admin || !s || !s.admin || s.admin !== d.admin.username || s.v !== d.admin.sessionVersion) {
+    return res.status(401).json({ error: 'Please log in.' });
+  }
+  const timeoutMs = Number(settings().security.sessionTimeoutMinutes) * 60000;
+  if (timeoutMs > 0 && Date.now() - (s.seen || 0) > timeoutMs) {
+    req.session = null;
+    return res.status(401).json({ error: 'Your session timed out. Please log in again.' });
+  }
+  s.seen = Date.now();
+  next();
+}
+
+function publicSettings() {
+  const s = structuredClone(settings());
+  delete s.notifications;
+  delete s.security;
+  s.materials = s.materials.filter((m) => m.enabled);
+  s.finishes = s.finishes.filter((f) => f.enabled);
+  s.shippingOptions = shippingOptions(settings());
+  delete s.shipping.options;
+  return s;
+}
+
+function assertOpen() {
+  if (settings().general.maintenanceMode) throw new HttpError(503, settings().general.maintenanceMessage);
+}
+
+function isLoopback(req) {
+  const a = req.socket.remoteAddress || '';
+  return (a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1') && !req.headers['x-forwarded-for'];
+}
+
+// ---------- uploads ----------
+
+// The size limit follows the admin setting, so read it on each request.
+function quoteUpload(req, res, next) {
+  const mb = Math.max(1, Number(settings().quoting.maxFileSizeMB) || 1);
+  multer({ storage: multer.memoryStorage(), limits: { fileSize: mb * 1024 * 1024, files: 1 } }).single('file')(req, res, next);
+}
+
+const imageUpload = multer({
+  storage: multer.diskStorage({
+    destination: store.MEDIA_DIR,
+    filename: (req, file, cb) => cb(null, store.newId(8) + path.extname(file.originalname).toLowerCase()),
+  }),
+  limits: { fileSize: 15 * 1024 * 1024, files: 10 },
+  fileFilter: (req, file, cb) => {
+    const ok = /\.(png|jpe?g|webp|gif|avif)$/i.test(file.originalname) && /^image\//.test(file.mimetype);
+    cb(ok ? null : new HttpError(400, 'Only PNG, JPG, WEBP, GIF or AVIF images can be uploaded.'), ok);
+  },
+});
+
+// ---------- public API ----------
+
+app.get('/api/public/settings', (req, res) => res.json(publicSettings()));
+
+function publicProduct(p) {
+  const s = settings().store;
+  const out = { ...p };
+  if (!s.showStockCount && out.stock != null) {
+    out.lowStock = out.stock > 0 && out.stock <= s.lowStockThreshold;
+    out.stockLabel = out.stock <= 0 ? 'Out of stock' : out.lowStock ? 'Only a few left' : 'In stock';
+    delete out.stock;
+  }
+  out.inStock = p.stock == null || p.stock > 0;
+  return out;
+}
+
+app.get('/api/products', (req, res) => {
+  const s = settings().store;
+  if (!s.enabled) return res.json([]);
+  const list = store
+    .get()
+    .products.filter((p) => p.active && (s.showOutOfStock || p.stock == null || p.stock > 0))
+    .map(publicProduct);
+  res.json(list);
+});
+
+app.get('/api/products/:id', (req, res) => {
+  const p = store.get().products.find((x) => x.id === req.params.id && x.active);
+  if (!p || !settings().store.enabled) return res.status(404).json({ error: 'Product not found.' });
+  res.json(publicProduct(p));
+});
+
+app.post(
+  '/api/quote/upload',
+  quoteUpload,
+  wrap(async (req, res) => {
+    assertOpen();
+    const q = settings().quoting;
+    if (!q.enabled) throw new HttpError(403, 'Instant quotes are turned off right now.');
+    if (!req.file) throw new HttpError(400, 'Choose a file to upload.');
+    if (req.file.size > Number(q.maxFileSizeMB) * 1024 * 1024) throw new HttpError(413, `Files can be up to ${q.maxFileSizeMB} MB.`);
+    const ext = path.extname(req.file.originalname).slice(1).toLowerCase();
+    if (!q.allowedExtensions.includes(ext)) throw new HttpError(400, `Upload one of: ${q.allowedExtensions.map((e) => '.' + e).join(', ')}.`);
+    const unit = q.allowUnitSelection && ['mm', 'cm', 'in'].includes(req.body.unit) ? req.body.unit : q.defaultUnit;
+
+    let metrics;
+    try {
+      metrics = analyze(req.file.buffer, ext, unit);
+    } catch (e) {
+      if (e instanceof MeshError) throw new HttpError(422, e.message);
+      throw new HttpError(422, 'This file could not be read. Check that it is a valid 3D model.');
+    }
+
+    const id = store.newId(16);
+    fs.writeFileSync(path.join(store.UPLOAD_DIR, `${id}.${ext}`), req.file.buffer);
+    const fileName = path.basename(req.file.originalname).replace(/[^\w.\- ()]+/g, '_').slice(0, 120);
+    store.get().uploads[id] = { id, fileName, ext, unit, metrics, size: req.file.size, createdAt: new Date().toISOString(), orderId: null };
+    store.save();
+
+    let opts = {};
+    try { opts = JSON.parse(req.body.options || '{}'); } catch { /* defaults */ }
+    res.json({ uploadId: id, fileName, ext, unit, metrics, quote: quotePart(settings(), metrics, opts) });
+  })
+);
+
+app.post(
+  '/api/quote/price',
+  wrap(async (req, res) => {
+    const u = store.get().uploads[req.body.uploadId];
+    if (!u) throw new HttpError(404, 'That upload has expired. Please upload the file again.');
+    res.json(quotePart(settings(), u.metrics, req.body.options || {}));
+  })
+);
+
+// Price a cart. Every price is computed here; the browser's numbers are never trusted.
+function priceItems(items) {
+  const d = store.get();
+  const s = settings();
+  if (!Array.isArray(items) || !items.length) throw new HttpError(400, 'Your cart is empty.');
+  if (items.length > 100) throw new HttpError(400, 'Too many items in one order.');
+  const priced = [];
+  const problems = [];
+  for (const raw of items) {
+    if (raw.type === 'custom') {
+      const u = d.uploads[raw.uploadId];
+      if (!u) { problems.push('A custom model in your cart has expired. Please upload it again.'); continue; }
+      const q = quotePart(s, u.metrics, { ...raw.options, quantity: raw.options?.quantity ?? raw.quantity });
+      if (!q.fits) problems.push(`${u.fileName} is too big for our printer.`);
+      priced.push({ type: 'custom', uploadId: u.id, fileName: u.fileName, quantity: q.options.quantity, options: q.options, estimate: q.estimate, breakdown: q.breakdown, lineTotal: q.lineTotal });
+    } else if (raw.type === 'product') {
+      const p = d.products.find((x) => x.id === raw.productId && x.active);
+      if (!p || !s.store.enabled) { problems.push('An item in your cart is no longer available.'); continue; }
+      const max = Number(s.store.maxQuantityPerItem) || 1;
+      const quantity = Math.min(Math.max(Math.floor(Number(raw.quantity) || 1), 1), max);
+      if (p.stock != null && p.stock < quantity) problems.push(p.stock <= 0 ? `${p.name} is out of stock.` : `Only ${p.stock} of ${p.name} left.`);
+      const colors = String(p.colors || '').split(',').map((c) => c.trim()).filter(Boolean);
+      const color = colors.includes(raw.color) ? raw.color : colors[0] || '';
+      priced.push({ type: 'product', productId: p.id, name: p.name, image: p.images?.[0] || '', color, quantity, unitPrice: money(p.price), lineTotal: money(p.price * quantity) });
+    }
+  }
+  return { priced, problems };
+}
+
+app.post(
+  '/api/cart/price',
+  wrap(async (req, res) => {
+    const { priced, problems } = priceItems(req.body.items);
+    const totals = orderTotals(settings(), priced.map((i) => i.lineTotal), req.body.shippingId);
+    res.json({ items: priced, problems, totals, shippingOptions: shippingOptions(settings()) });
+  })
+);
+
+app.post(
+  '/api/orders',
+  wrap(async (req, res) => {
+    assertOpen();
+    const s = settings();
+    if (!s.checkout.enabled) throw new HttpError(403, 'Checkout is turned off right now.');
+    const c = req.body.customer || {};
+    const customer = {
+      name: String(c.name || '').trim().slice(0, 200),
+      email: String(c.email || '').trim().slice(0, 200),
+      phone: String(c.phone || '').trim().slice(0, 50),
+      address: String(c.address || '').trim().slice(0, 1000),
+    };
+    if (!customer.name) throw new HttpError(400, 'Enter your name.');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer.email)) throw new HttpError(400, 'Enter a valid email address.');
+    if (s.checkout.requirePhone && !customer.phone) throw new HttpError(400, 'Enter a phone number.');
+    if (s.checkout.requireShippingAddress && req.body.shippingId !== 'pickup' && !customer.address) throw new HttpError(400, 'Enter a shipping address.');
+    if (s.checkout.termsCheckboxRequired && !req.body.acceptedTerms) throw new HttpError(400, 'Please accept the terms to place your order.');
+
+    const { priced, problems } = priceItems(req.body.items);
+    if (problems.length) throw new HttpError(409, problems.join(' '));
+    const totals = orderTotals(s, priced.map((i) => i.lineTotal), req.body.shippingId);
+
+    const d = store.get();
+    d.orderCounter += 1;
+    const order = {
+      id: store.newId(10),
+      number: `${s.checkout.orderNumberPrefix}${d.orderCounter}`,
+      createdAt: new Date().toISOString(),
+      status: s.orders.defaultStatus,
+      customer,
+      items: priced,
+      totals,
+      notes: s.store.allowOrderNotes ? String(req.body.notes || '').slice(0, 4000) : '',
+      adminNotes: '',
+      history: [{ at: new Date().toISOString(), status: s.orders.defaultStatus }],
+    };
+    d.orders.unshift(order);
+    for (const item of priced) {
+      if (item.type === 'custom') d.uploads[item.uploadId].orderId = order.id;
+      if (item.type === 'product') {
+        const p = d.products.find((x) => x.id === item.productId);
+        if (p && p.stock != null) p.stock -= item.quantity;
+      }
+    }
+    store.save();
+    mailer.sendOrderEmails(s, order).catch((e) => console.error('Email failed:', e.message));
+    res.json({ number: order.number, totals, message: s.checkout.thankYouMessage, paymentInstructions: s.checkout.paymentInstructions });
+  })
+);
+
+// ---------- admin auth ----------
+
+const attempts = new Map(); // ip -> { count, until }
+
+app.get('/api/admin/status', (req, res) => {
+  const d = store.get();
+  const s = req.session || {};
+  res.json({
+    setupNeeded: !d.admin,
+    setupAllowedHere: !d.admin && isLoopback(req),
+    loggedIn: Boolean(d.admin && s.admin === d.admin.username && s.v === d.admin.sessionVersion),
+    username: s.admin || null,
+  });
+});
+
+function checkPassword(pw) {
+  if (typeof pw !== 'string' || pw.length < 10) throw new HttpError(400, 'Use a password of at least 10 characters.');
+}
+
+app.post(
+  '/api/admin/setup',
+  wrap(async (req, res) => {
+    const d = store.get();
+    if (d.admin) throw new HttpError(403, 'An admin account already exists.');
+    if (!isLoopback(req)) throw new HttpError(403, 'Create the first admin account from the computer running the site, or run: npm run create-admin');
+    const username = String(req.body.username || '').trim();
+    if (!/^[\w.@-]{3,64}$/.test(username)) throw new HttpError(400, 'Use 3 to 64 letters, numbers or . _ @ - for the username.');
+    checkPassword(req.body.password);
+    d.admin = { username, passwordHash: await bcrypt.hash(req.body.password, 12), sessionVersion: 1 };
+    store.save();
+    req.session = { admin: username, v: 1, seen: Date.now() };
+    res.json({ ok: true });
+  })
+);
+
+app.post(
+  '/api/admin/login',
+  wrap(async (req, res) => {
+    const d = store.get();
+    const sec = settings().security;
+    const ip = req.ip;
+    const a = attempts.get(ip);
+    if (a && a.until > Date.now()) {
+      const mins = Math.ceil((a.until - Date.now()) / 60000);
+      throw new HttpError(429, `Too many failed attempts. Try again in ${mins} minute${mins === 1 ? '' : 's'}.`);
+    }
+    const ok =
+      d.admin &&
+      String(req.body.username || '') === d.admin.username &&
+      (await bcrypt.compare(String(req.body.password || ''), d.admin.passwordHash));
+    if (!ok) {
+      const count = (a?.count || 0) + 1;
+      const locked = count >= Number(sec.maxLoginAttempts);
+      attempts.set(ip, { count: locked ? 0 : count, until: locked ? Date.now() + Number(sec.lockoutMinutes) * 60000 : 0 });
+      throw new HttpError(401, 'Wrong username or password.');
+    }
+    attempts.delete(ip);
+    req.session = { admin: d.admin.username, v: d.admin.sessionVersion, seen: Date.now() };
+    res.json({ ok: true });
+  })
+);
+
+app.post('/api/admin/logout', (req, res) => {
+  req.session = null;
+  res.json({ ok: true });
+});
+
+// Everything below needs a logged-in admin.
+app.use('/api/admin', requireAdmin);
+
+app.post(
+  '/api/admin/account',
+  wrap(async (req, res) => {
+    const d = store.get();
+    if (!(await bcrypt.compare(String(req.body.currentPassword || ''), d.admin.passwordHash))) throw new HttpError(400, 'Your current password is wrong.');
+    const username = String(req.body.username || d.admin.username).trim();
+    if (!/^[\w.@-]{3,64}$/.test(username)) throw new HttpError(400, 'Use 3 to 64 letters, numbers or . _ @ - for the username.');
+    if (req.body.newPassword) {
+      checkPassword(req.body.newPassword);
+      d.admin.passwordHash = await bcrypt.hash(req.body.newPassword, 12);
+    }
+    d.admin.username = username;
+    d.admin.sessionVersion += 1; // logs out every other session
+    store.save();
+    req.session = { admin: username, v: d.admin.sessionVersion, seen: Date.now() };
+    res.json({ ok: true });
+  })
+);
+
+// ---------- admin settings ----------
+
+app.get('/api/admin/settings', (req, res) => {
+  res.json({ settings: settings(), defaults: DEFAULT_SETTINGS, rowTemplates: ROW_TEMPLATES, help: HELP });
+});
+
+app.put('/api/admin/settings', (req, res) => {
+  const clean = sanitizeSettings(req.body);
+  const errors = validateSettings(clean);
+  if (errors.length) return res.status(400).json({ error: errors.join('\n'), errors });
+  store.get().settings = clean;
+  store.save();
+  res.json({ settings: clean });
+});
+
+app.post('/api/admin/settings/reset', (req, res) => {
+  const section = req.body.section;
+  const d = store.get();
+  if (section) {
+    if (!(section in DEFAULT_SETTINGS)) return res.status(400).json({ error: 'Unknown section.' });
+    d.settings[section] = structuredClone(DEFAULT_SETTINGS[section]);
+  } else {
+    d.settings = structuredClone(DEFAULT_SETTINGS);
+  }
+  store.save();
+  res.json({ settings: d.settings });
+});
+
+app.post(
+  '/api/admin/settings/test-email',
+  wrap(async (req, res) => {
+    try {
+      await mailer.sendTest(settings(), String(req.body.to || settings().notifications.notifyAdminEmail));
+    } catch (e) {
+      throw new HttpError(400, `Email failed: ${e.message}`);
+    }
+    res.json({ ok: true });
+  })
+);
+
+app.get('/api/admin/backup', (req, res) => {
+  const d = store.get();
+  const backup = { exportedAt: new Date().toISOString(), settings: d.settings, products: d.products, orders: d.orders };
+  res.set('Content-Disposition', `attachment; filename="shop-backup-${new Date().toISOString().slice(0, 10)}.json"`);
+  res.json(backup);
+});
+
+app.post('/api/admin/restore', (req, res) => {
+  const b = req.body || {};
+  const d = store.get();
+  if (b.settings) {
+    const clean = sanitizeSettings(store.mergeDefaults(DEFAULT_SETTINGS, b.settings));
+    const errors = validateSettings(clean);
+    if (errors.length) return res.status(400).json({ error: errors.join('\n') });
+    d.settings = clean;
+  }
+  if (Array.isArray(b.products) && req.query.products === '1') d.products = b.products.map(cleanProduct);
+  store.save();
+  res.json({ ok: true });
+});
+
+// ---------- admin products ----------
+
+function cleanProduct(p, existing = {}) {
+  const num = (v, dflt) => (v === '' || v == null ? dflt : Number.isFinite(Number(v)) ? Number(v) : dflt);
+  return {
+    id: existing.id || p.id || store.newId(8),
+    name: String(p.name ?? existing.name ?? '').trim().slice(0, 200) || 'Untitled product',
+    description: String(p.description ?? existing.description ?? '').slice(0, 10000),
+    category: String(p.category ?? existing.category ?? '').trim().slice(0, 100),
+    price: Math.max(0, num(p.price, existing.price ?? 0)),
+    compareAtPrice: p.compareAtPrice === '' || p.compareAtPrice == null ? null : Math.max(0, num(p.compareAtPrice, null)),
+    stock: p.stock === '' || p.stock == null ? null : Math.floor(num(p.stock, 0)),
+    colors: String(p.colors ?? existing.colors ?? '').slice(0, 1000),
+    material: String(p.material ?? existing.material ?? '').slice(0, 100),
+    dimensions: String(p.dimensions ?? existing.dimensions ?? '').slice(0, 200),
+    images: Array.isArray(p.images) ? p.images.filter((u) => typeof u === 'string').slice(0, 20) : existing.images || [],
+    featured: Boolean(p.featured),
+    active: p.active === undefined ? existing.active ?? true : Boolean(p.active),
+    sortOrder: num(p.sortOrder, existing.sortOrder ?? 0),
+    createdAt: existing.createdAt || p.createdAt || new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+app.get('/api/admin/products', (req, res) => res.json(store.get().products));
+
+app.post('/api/admin/products', (req, res) => {
+  const p = cleanProduct({ ...req.body, id: undefined });
+  store.get().products.push(p);
+  store.save();
+  res.json(p);
+});
+
+app.put('/api/admin/products/:id', (req, res) => {
+  const d = store.get();
+  const i = d.products.findIndex((p) => p.id === req.params.id);
+  if (i < 0) return res.status(404).json({ error: 'Product not found.' });
+  d.products[i] = cleanProduct(req.body, d.products[i]);
+  store.save();
+  res.json(d.products[i]);
+});
+
+app.delete('/api/admin/products/:id', (req, res) => {
+  const d = store.get();
+  d.products = d.products.filter((p) => p.id !== req.params.id);
+  store.save();
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/media', imageUpload.array('images', 10), (req, res) => {
+  res.json({ urls: (req.files || []).map((f) => `/media/${f.filename}`) });
+});
+
+// ---------- admin orders and uploads ----------
+
+app.get('/api/admin/orders', (req, res) => res.json(store.get().orders));
+
+app.put('/api/admin/orders/:id', (req, res) => {
+  const d = store.get();
+  const o = d.orders.find((x) => x.id === req.params.id);
+  if (!o) return res.status(404).json({ error: 'Order not found.' });
+  if (req.body.status && req.body.status !== o.status) {
+    if (!settings().orders.statuses.includes(req.body.status)) return res.status(400).json({ error: 'Unknown status.' });
+    o.status = req.body.status;
+    o.history.push({ at: new Date().toISOString(), status: o.status });
+  }
+  if (typeof req.body.adminNotes === 'string') o.adminNotes = req.body.adminNotes.slice(0, 10000);
+  store.save();
+  res.json(o);
+});
+
+app.delete('/api/admin/orders/:id', (req, res) => {
+  const d = store.get();
+  d.orders = d.orders.filter((o) => o.id !== req.params.id);
+  store.save();
+  res.json({ ok: true });
+});
+
+app.get('/api/admin/uploads', (req, res) => {
+  res.json(Object.values(store.get().uploads).sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
+});
+
+app.get('/api/admin/uploads/:id/download', (req, res) => {
+  const u = store.get().uploads[req.params.id];
+  if (!u) return res.status(404).json({ error: 'File not found.' });
+  res.download(path.join(store.UPLOAD_DIR, `${u.id}.${u.ext}`), u.fileName);
+});
+
+// ---------- static files ----------
+
+app.use('/vendor/three', express.static(path.join(__dirname, 'node_modules', 'three'), { maxAge: '7d' }));
+app.use('/media', express.static(store.MEDIA_DIR, { maxAge: '7d' }));
+app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'] }));
+
+app.use('/api', (req, res) => res.status(404).json({ error: 'Not found.' }));
+app.use((req, res) => res.status(404).sendFile(path.join(__dirname, 'public', '404.html')));
+
+// eslint-disable-next-line no-unused-vars
+app.use((err, req, res, next) => {
+  if (err instanceof multer.MulterError) {
+    const msg = err.code === 'LIMIT_FILE_SIZE' ? `That file is too big. The limit is ${settings().quoting.maxFileSizeMB} MB for models and 15 MB for images.` : err.message;
+    return res.status(413).json({ error: msg });
+  }
+  if (err instanceof HttpError) return res.status(err.status).json({ error: err.message });
+  if (err instanceof QuoteError) return res.status(400).json({ error: err.message });
+  if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'Invalid request.' });
+  console.error(err);
+  res.status(500).json({ error: 'Something went wrong on our side.' });
+});
+
+// ---------- housekeeping ----------
+
+function cleanOldUploads() {
+  const days = Number(settings().quoting.deleteUnorderedUploadsAfterDays);
+  if (!(days > 0)) return;
+  const cutoff = Date.now() - days * 86400000;
+  const d = store.get();
+  let changed = false;
+  for (const u of Object.values(d.uploads)) {
+    if (!u.orderId && Date.parse(u.createdAt) < cutoff) {
+      fs.rm(path.join(store.UPLOAD_DIR, `${u.id}.${u.ext}`), { force: true }, () => {});
+      delete d.uploads[u.id];
+      changed = true;
+    }
+  }
+  if (changed) store.save();
+}
+setInterval(cleanOldUploads, 3600000).unref();
+cleanOldUploads();
+
+if (require.main === module) {
+  app.listen(PORT, HOST, () => {
+    console.log(`Shop running at http://localhost:${PORT}`);
+    if (!store.get().admin) console.log(`No admin account yet. Open http://localhost:${PORT}/admin on this computer, or run: npm run create-admin`);
+  });
+}
+
+module.exports = app;
