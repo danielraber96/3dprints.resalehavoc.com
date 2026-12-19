@@ -335,22 +335,66 @@ async function renderProducts() {
 // ======================= uploads =======================
 
 async function renderUploads() {
-  const uploads = await call('/api/admin/uploads');
-  $('#view').innerHTML = `
-    <div class="head"><h1>Uploaded files</h1></div>
-    <p class="muted">Every model customers uploaded for a quote. Files that never became part of an order are removed after the number of days set under Settings → Quoting.</p>
-    <div class="wrap-x"><table class="list"><thead><tr><th>File</th><th>Uploaded</th><th>Size</th><th>Dimensions (mm)</th><th>Volume</th><th>Order</th><th></th></tr></thead><tbody>
-      ${uploads.length ? uploads.map((u) => `
-        <tr>
-          <td><strong>${esc(u.fileName)}</strong><div class="muted" style="font-size:.8rem">${u.ext.toUpperCase()}${u.ext !== '3mf' ? `, in ${esc(u.unit)}` : ''}</div></td>
-          <td>${fmtDate(u.createdAt)}</td>
-          <td>${fmtSize(u.size)}</td>
-          <td>${u.metrics.sizeMm.map((n) => n.toFixed(1)).join(' × ')}</td>
-          <td>${(u.metrics.volumeMm3 / 1000).toFixed(2)} cm³</td>
-          <td>${u.orderId ? '<span class="badge hot">Ordered</span>' : '<span class="muted">Quote only</span>'}</td>
-          <td><a class="btn secondary small" href="/api/admin/uploads/${encodeURIComponent(u.id)}/download">Download</a></td>
-        </tr>`).join('') : '<tr><td colspan="7" class="muted">No uploads yet.</td></tr>'}
-    </tbody></table></div>`;
+  let uploads = await call('/api/admin/uploads');
+  const v = $('#view');
+  v.innerHTML = `
+    <div class="head"><h1>Uploaded files</h1>
+      <button class="btn danger small" id="up-del-sel" disabled>Delete selected</button>
+      <button class="btn secondary small" id="up-del-quotes">Delete all quote-only files</button>
+    </div>
+    <p class="muted">Every model customers uploaded for a quote. Files that never became part of an order are also removed automatically after the number of days set under Settings → Quoting.</p>
+    <div id="up-msg"></div>
+    <div class="wrap-x"><table class="list"><thead><tr><th><input type="checkbox" id="up-all" aria-label="Select all"></th><th>File</th><th>Uploaded</th><th>Size</th><th>Dimensions (mm)</th><th>Volume</th><th>Order</th><th></th></tr></thead><tbody id="up-rows"></tbody></table></div>`;
+
+  const selected = () => $$('#up-rows input[data-id]:checked').map((c) => c.dataset.id);
+  const syncButtons = () => {
+    $('#up-del-sel').disabled = selected().length === 0;
+    $('#up-del-quotes').disabled = !uploads.some((u) => !u.orderId);
+  };
+  const draw = () => {
+    $('#up-rows').innerHTML = uploads.length ? uploads.map((u) => `
+      <tr>
+        <td><input type="checkbox" data-id="${esc(u.id)}" aria-label="Select ${esc(u.fileName)}"></td>
+        <td><strong>${esc(u.fileName)}</strong><div class="muted" style="font-size:.8rem">${u.ext.toUpperCase()}${u.ext !== '3mf' ? `, in ${esc(u.unit)}` : ''}</div></td>
+        <td>${fmtDate(u.createdAt)}</td>
+        <td>${fmtSize(u.size)}</td>
+        <td>${u.metrics.sizeMm.map((n) => n.toFixed(1)).join(' × ')}</td>
+        <td>${(u.metrics.volumeMm3 / 1000).toFixed(2)} cm³</td>
+        <td>${u.orderId ? '<span class="badge hot">Ordered</span>' : '<span class="muted">Quote only</span>'}</td>
+        <td style="white-space:nowrap;text-align:right">
+          <a class="btn secondary small" href="/api/admin/uploads/${encodeURIComponent(u.id)}/download">Download</a>
+          <button class="btn danger small" data-del="${esc(u.id)}">Delete</button>
+        </td>
+      </tr>`).join('') : '<tr><td colspan="8" class="muted">No uploads yet.</td></tr>';
+    $('#up-all').checked = false;
+    syncButtons();
+  };
+  draw();
+
+  async function remove(ids) {
+    const list = uploads.filter((u) => ids.includes(u.id));
+    if (!list.length) return;
+    const ordered = list.filter((u) => u.orderId).length;
+    const msg = `Delete ${list.length === 1 ? list[0].fileName : `${list.length} files`}? This can't be undone.`
+      + (ordered ? `\n\n${ordered === 1 && list.length === 1 ? 'This file is' : `${ordered} of them are`} part of an order. The order stays, but you won't be able to download the model from it any more.` : '');
+    if (!confirm(msg)) return;
+    try {
+      const r = await call('/api/admin/uploads/delete', { method: 'POST', body: { ids: list.map((u) => u.id) } });
+      uploads = uploads.filter((u) => !ids.includes(u.id));
+      draw();
+      flash($('#up-msg'), `Deleted ${r.deleted} file${r.deleted === 1 ? '' : 's'}.`);
+    } catch (err) { flash($('#up-msg'), err.message, 'error'); }
+  }
+
+  v.addEventListener('click', (e) => {
+    if (e.target.dataset.del) remove([e.target.dataset.del]);
+    else if (e.target.id === 'up-del-sel') remove(selected());
+    else if (e.target.id === 'up-del-quotes') remove(uploads.filter((u) => !u.orderId).map((u) => u.id));
+  });
+  v.addEventListener('change', (e) => {
+    if (e.target.id === 'up-all') for (const c of $$('#up-rows input[data-id]')) c.checked = e.target.checked;
+    syncButtons();
+  });
 }
 
 // ======================= account =======================

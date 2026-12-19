@@ -597,9 +597,25 @@ app.get('/api/admin/uploads', (req, res) => {
   res.json(Object.values(store.get().uploads).sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
 });
 
+// Delete uploaded models. ids: list of upload ids.
+app.post('/api/admin/uploads/delete', (req, res) => {
+  const d = store.get();
+  const ids = Array.isArray(req.body.ids) ? req.body.ids.map(String) : [];
+  let deleted = 0;
+  for (const id of ids) {
+    const u = d.uploads[id];
+    if (!u) continue;
+    fs.rm(path.join(store.UPLOAD_DIR, `${u.id}.${u.ext}`), { force: true }, () => {});
+    delete d.uploads[id];
+    deleted++;
+  }
+  if (deleted) store.save();
+  res.json({ deleted });
+});
+
 app.get('/api/admin/uploads/:id/download', (req, res) => {
   const u = store.get().uploads[req.params.id];
-  if (!u) return res.status(404).json({ error: 'File not found.' });
+  if (!u) return res.status(404).type('text').send('This file was deleted.');
   res.download(path.join(store.UPLOAD_DIR, `${u.id}.${u.ext}`), u.fileName);
 });
 
