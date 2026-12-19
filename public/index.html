@@ -82,6 +82,7 @@
                   <div class="price">${money(p.price, s)}${p.compareAtPrice > p.price ? `<s>${money(p.compareAtPrice, s)}</s>` : ''}</div>
                   <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">
                     ${p.featured ? '<span class="badge hot">Featured</span>' : ''}
+                    ${p.model ? '<span class="badge">3D view</span>' : ''}
                     ${!p.inStock ? '<span class="badge">Out of stock</span>' : p.lowStock ? '<span class="badge">Only a few left</span>' : ''}
                     ${p.stock != null && p.inStock ? `<span class="badge">${p.stock} in stock</span>` : ''}
                   </div>

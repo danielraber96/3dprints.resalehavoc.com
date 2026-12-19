@@ -227,7 +227,7 @@ async function renderProducts() {
     $('#p-rows').innerHTML = sorted.length ? sorted.map((p) => `
       <tr class="click" data-id="${p.id}">
         <td>${p.images[0] ? `<img src="${esc(p.images[0])}" alt="">` : ''}</td>
-        <td><strong>${esc(p.name)}</strong>${p.featured ? ' <span class="badge hot">Featured</span>' : ''}</td>
+        <td><strong>${esc(p.name)}</strong>${p.featured ? ' <span class="badge hot">Featured</span>' : ''}${p.model ? ' <span class="badge">3D</span>' : ''}</td>
         <td>${esc(p.category)}</td>
         <td>${fmtMoney(p.price)}</td>
         <td>${p.stock == null ? '<span class="muted">Unlimited</span>' : p.stock}</td>
@@ -269,6 +269,15 @@ async function renderProducts() {
             <input id="pf-url" placeholder="…or paste an image URL" style="max-width:320px"><button type="button" class="btn secondary small" id="pf-add-url">Add URL</button>
           </div>
         </div>
+        <div class="field"><label>3D model (customers can view it in 3D on the product page but can't download the file)</label>
+          <div id="pf-model"></div>
+          <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+            <label class="btn secondary small" style="margin:0;color:var(--text)"><span id="pf-model-btn">Upload STL, OBJ or 3MF</span><input type="file" id="pf-model-file" accept=".stl,.obj,.3mf" hidden></label>
+            <label for="pf-model-unit" style="margin:0">File units</label>
+            <select id="pf-model-unit" style="width:auto"><option value="mm">Millimeters</option><option value="cm">Centimeters</option><option value="in">Inches</option></select>
+            <span class="muted" style="font-size:.85rem">3MF files use their own units.</span>
+          </div>
+        </div>
         <label class="check field"><input type="checkbox" id="pf-active" ${p.active ? 'checked' : ''}> Visible in the shop</label>
         <label class="check field"><input type="checkbox" id="pf-featured" ${p.featured ? 'checked' : ''}> Featured</label>
         <div id="pf-msg"></div>
@@ -279,6 +288,35 @@ async function renderProducts() {
         </div>
       </form>`;
     box.scrollIntoView({ behavior: 'smooth' });
+
+    const drawModel = () => {
+      const m = p.model;
+      $('#pf-model').innerHTML = m ? `
+        <div class="panel" style="margin:0;padding:12px 14px;display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+          <div style="margin-right:auto"><strong>${esc(m.fileName)}</strong>
+            <div class="muted" style="font-size:.85rem">${m.metrics.sizeMm.map((n) => n.toFixed(1)).join(' × ')} mm · ${(m.metrics.volumeMm3 / 1000).toFixed(1)} cm³ · ${m.metrics.triangles.toLocaleString()} triangles · ${fmtSize(m.size)}</div></div>
+          ${p.id && !isNew && m === savedModel ? `<a class="btn secondary small" href="/product?id=${encodeURIComponent(p.id)}" target="_blank">Preview on the site ↗</a>
+          <a class="btn secondary small" href="/api/admin/models/${encodeURIComponent(m.id)}/download">Download original</a>` : '<span class="muted" style="font-size:.85rem">Save the product to publish it</span>'}
+          <button type="button" class="btn danger small" id="pf-model-remove">Remove</button>
+        </div>` : '<div class="muted" style="font-size:.9rem">No 3D model.</div>';
+      $('#pf-model-btn').textContent = m ? 'Replace model' : 'Upload STL, OBJ or 3MF';
+      $('#pf-model-remove')?.addEventListener('click', () => { p.model = null; drawModel(); });
+    };
+    const savedModel = p.model || null;
+    drawModel();
+    $('#pf-model-file').addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      e.target.value = '';
+      if (!file) return;
+      const fd = new FormData();
+      fd.append('file', file);
+      fd.append('unit', $('#pf-model-unit').value);
+      $('#pf-model').innerHTML = '<div class="muted">Uploading and preparing the 3D preview…</div>';
+      try {
+        p.model = await call('/api/admin/models', { method: 'POST', body: fd });
+      } catch (err) { flash($('#pf-msg'), err.message, 'error'); }
+      drawModel();
+    });
 
     const drawImages = () => {
       $('#pf-images').innerHTML = p.images.map((u, i) => `<div class="img"><img src="${esc(u)}" alt="" title="Click to make main photo" data-main="${i}"><button type="button" data-del="${i}" title="Remove">×</button></div>`).join('');
@@ -317,7 +355,7 @@ async function renderProducts() {
         name: $('#pf-name').value, category: $('#pf-category').value, price: $('#pf-price').value,
         compareAtPrice: $('#pf-compare').value, stock: $('#pf-stock').value, sortOrder: $('#pf-sort').value,
         material: $('#pf-material').value, dimensions: $('#pf-dimensions').value, colors: $('#pf-colors').value,
-        description: $('#pf-desc').value, images: p.images, active: $('#pf-active').checked, featured: $('#pf-featured').checked,
+        description: $('#pf-desc').value, images: p.images, model: p.model || null, active: $('#pf-active').checked, featured: $('#pf-featured').checked,
       };
       try {
         const saved = isNew

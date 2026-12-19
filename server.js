@@ -14,6 +14,7 @@ const { quotePart, orderTotals, shippingOptions, QuoteError, money } = require('
 const { sanitizeSettings, validateSettings } = require('./lib/sanitize');
 const { DEFAULT_SETTINGS, ROW_TEMPLATES, HELP } = require('./lib/defaults');
 const mailer = require('./lib/mailer');
+const preview = require('./lib/preview');
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -147,8 +148,27 @@ function publicProduct(p) {
     delete out.stock;
   }
   out.inStock = p.stock == null || p.stock > 0;
+  // Only a view-only preview link is public; the model file itself never is.
+  out.model = p.model ? { sizeMm: p.model.metrics.sizeMm, previewUrl: preview.previewUrl(store.get().sessionSecret, p.id) } : null;
   return out;
 }
+
+// The scrambled, view-only preview of a product's 3D model.
+app.get('/api/products/:id/preview', (req, res) => {
+  const p = store.get().products.find((x) => x.id === req.params.id && x.active);
+  if (!p || !p.model || !settings().store.enabled) return res.status(404).json({ error: 'Not found.' });
+  if (!preview.checkSignature(store.get().sessionSecret, p.id, req.query.exp, req.query.sig)) {
+    return res.status(403).json({ error: 'This preview link has expired. Reload the page.' });
+  }
+  let stored;
+  try {
+    stored = fs.readFileSync(path.join(store.MODEL_DIR, `${p.model.id}.hpv`));
+  } catch {
+    return res.status(404).json({ error: 'Not found.' });
+  }
+  res.set({ 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex', 'Content-Type': 'application/octet-stream' });
+  res.send(preview.scramble(stored));
+});
 
 app.get('/api/products', (req, res) => {
   const s = settings().store;
@@ -565,6 +585,22 @@ app.post('/api/admin/restore', (req, res) => {
 
 // ---------- admin products ----------
 
+// A product's model reference, accepted only if its files really exist.
+function cleanModel(m) {
+  if (!m || typeof m !== 'object' || !MODEL_ID_RE.test(String(m.id)) || !['stl', 'obj', '3mf'].includes(m.ext)) return null;
+  if (!fs.existsSync(path.join(store.MODEL_DIR, `${m.id}.hpv`)) || !fs.existsSync(path.join(store.MODEL_DIR, `${m.id}.${m.ext}`))) return null;
+  const sz = Array.isArray(m.metrics?.sizeMm) ? m.metrics.sizeMm.map(Number) : [0, 0, 0];
+  return {
+    id: m.id,
+    ext: m.ext,
+    fileName: String(m.fileName || `model.${m.ext}`).slice(0, 120),
+    unit: ['mm', 'cm', 'in'].includes(m.unit) ? m.unit : 'mm',
+    size: Number(m.size) || 0,
+    metrics: { sizeMm: sz, volumeMm3: Number(m.metrics?.volumeMm3) || 0, areaMm2: Number(m.metrics?.areaMm2) || 0, triangles: Number(m.metrics?.triangles) || 0 },
+    uploadedAt: String(m.uploadedAt || new Date().toISOString()),
+  };
+}
+
 function cleanProduct(p, existing = {}) {
   const num = (v, dflt) => (v === '' || v == null ? dflt : Number.isFinite(Number(v)) ? Number(v) : dflt);
   return {
@@ -579,6 +615,7 @@ function cleanProduct(p, existing = {}) {
     material: String(p.material ?? existing.material ?? '').slice(0, 100),
     dimensions: String(p.dimensions ?? existing.dimensions ?? '').slice(0, 200),
     images: Array.isArray(p.images) ? p.images.filter((u) => typeof u === 'string').slice(0, 20) : existing.images || [],
+    model: p.model === undefined ? existing.model || null : cleanModel(p.model),
     featured: Boolean(p.featured),
     active: p.active === undefined ? existing.active ?? true : Boolean(p.active),
     sortOrder: num(p.sortOrder, existing.sortOrder ?? 0),
@@ -600,17 +637,81 @@ app.put('/api/admin/products/:id', (req, res) => {
   const d = store.get();
   const i = d.products.findIndex((p) => p.id === req.params.id);
   if (i < 0) return res.status(404).json({ error: 'Product not found.' });
+  const old = d.products[i].model;
   d.products[i] = cleanProduct(req.body, d.products[i]);
   store.save();
+  if (old && old.id !== d.products[i].model?.id) removeModelIfUnused(old);
   res.json(d.products[i]);
 });
 
 app.delete('/api/admin/products/:id', (req, res) => {
   const d = store.get();
+  const gone = d.products.find((p) => p.id === req.params.id);
   d.products = d.products.filter((p) => p.id !== req.params.id);
   store.save();
+  if (gone) removeModelIfUnused(gone.model);
   res.json({ ok: true });
 });
+
+// ---------- admin product models ----------
+
+const MODEL_ID_RE = /^[a-f0-9]{16,64}$/;
+
+function modelUpload(req, res, next) {
+  multer({ storage: multer.memoryStorage(), limits: { fileSize: 300 * 1024 * 1024, files: 1 } }).single('file')(req, res, next);
+}
+
+// Upload a product's 3D model. The original is kept private; a view-only
+// preview is made for the product page.
+app.post(
+  '/api/admin/models',
+  modelUpload,
+  wrap(async (req, res) => {
+    if (!req.file) throw new HttpError(400, 'Choose a file to upload.');
+    const ext = path.extname(req.file.originalname).slice(1).toLowerCase();
+    if (!['stl', 'obj', '3mf'].includes(ext)) throw new HttpError(400, 'Upload an STL, OBJ or 3MF file.');
+    const unit = ['mm', 'cm', 'in'].includes(req.body.unit) ? req.body.unit : 'mm';
+    let result;
+    try {
+      result = analyze(req.file.buffer, ext, unit, { keepTriangles: true });
+    } catch (e) {
+      throw new HttpError(422, e instanceof MeshError ? e.message : 'This file could not be read. Check that it is a valid 3D model.');
+    }
+    let hpv;
+    try {
+      hpv = preview.buildPreview(result.positions);
+    } catch (e) {
+      throw new HttpError(422, e.message);
+    }
+    const id = store.newId(12);
+    fs.writeFileSync(path.join(store.MODEL_DIR, `${id}.${ext}`), req.file.buffer);
+    fs.writeFileSync(path.join(store.MODEL_DIR, `${id}.hpv`), hpv);
+    delete result.positions;
+    res.json({
+      id,
+      fileName: path.basename(req.file.originalname).replace(/[^\w.\- ()]+/g, '_').slice(0, 120),
+      ext,
+      unit: ext === '3mf' ? 'mm' : unit,
+      size: req.file.size,
+      metrics: result,
+      uploadedAt: new Date().toISOString(),
+    });
+  })
+);
+
+// The original model file, for admins only.
+app.get('/api/admin/models/:id/download', (req, res) => {
+  const p = store.get().products.find((x) => x.model && x.model.id === req.params.id);
+  if (!p) return res.status(404).type('text').send('Model not found.');
+  res.download(path.join(store.MODEL_DIR, `${p.model.id}.${p.model.ext}`), p.model.fileName);
+});
+
+// Delete a model's files if no product uses it any more.
+function removeModelIfUnused(model) {
+  if (!model || !MODEL_ID_RE.test(model.id)) return;
+  if (store.get().products.some((p) => p.model && p.model.id === model.id)) return;
+  for (const f of [`${model.id}.${model.ext}`, `${model.id}.hpv`]) fs.rm(path.join(store.MODEL_DIR, f), { force: true }, () => {});
+}
 
 app.post('/api/admin/media', imageUpload.array('images', 10), (req, res) => {
   res.json({ urls: (req.files || []).map((f) => `/media/${f.filename}`) });
@@ -711,6 +812,24 @@ function cleanOldUploads() {
   }
   if (changed) store.save();
 }
+// Product model files that no product uses (for example, uploaded and then
+// the product form was cancelled) are removed after a day.
+function cleanOrphanModels() {
+  const used = new Set(store.get().products.filter((p) => p.model).map((p) => p.model.id));
+  let files;
+  try { files = fs.readdirSync(store.MODEL_DIR); } catch { return; }
+  for (const f of files) {
+    const id = f.split('.')[0];
+    if (used.has(id)) continue;
+    const full = path.join(store.MODEL_DIR, f);
+    try {
+      if (Date.now() - fs.statSync(full).mtimeMs > 86400000) fs.rmSync(full, { force: true });
+    } catch { /* already gone */ }
+  }
+}
+setInterval(cleanOrphanModels, 3600000).unref();
+cleanOrphanModels();
+
 setInterval(cleanOldUploads, 60000).unref();
 cleanOldUploads();
 

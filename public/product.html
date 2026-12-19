@@ -5,6 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title></title>
   <link rel="stylesheet" href="/css/site.css">
+  <script type="importmap">
+    { "imports": { "three": "/vendor/three/build/three.module.js", "three/addons/": "/vendor/three/examples/jsm/" } }
+  </script>
 </head>
 <body>
   <main><p class="muted">Loading…</p></main>
@@ -23,7 +26,16 @@
           <p><a href="/">← Back to ${esc(s.store.title)}</a></p>
           <div class="product-detail">
             <div class="gallery">
-              <div class="main">${p.images?.[0] ? `<img id="main-img" src="${esc(p.images[0])}" alt="">` : '<div class="empty">No photo</div>'}</div>
+              ${p.model ? `<div class="view-toggle">
+                <button type="button" data-view="photos" class="${p.images?.length ? 'on' : ''}" ${p.images?.length ? '' : 'disabled'}>Photos</button>
+                <button type="button" data-view="3d" class="${p.images?.length ? '' : 'on'}">View in 3D</button>
+              </div>` : ''}
+              <div class="main" id="photo-main">${p.images?.[0] ? `<img id="main-img" src="${esc(p.images[0])}" alt="">` : '<div class="empty">No photo</div>'}</div>
+              ${p.model ? `<div class="viewer hidden" id="model-view" style="aspect-ratio:1">
+                <div class="loading" id="model-loading">Loading 3D view…</div>
+                <div class="tools"><button class="btn secondary small" id="mv-reset" type="button">Reset view</button><button class="btn secondary small" id="mv-spin" type="button">Spin</button></div>
+                <div class="overlay">Drag to rotate · scroll to zoom${p.model.sizeMm ? ` · ${p.model.sizeMm.map((n) => Math.round(n)).join(' × ')} mm` : ''}</div>
+              </div>` : ''}
               ${p.images?.length > 1 ? `<div class="thumbs">${p.images.map((u, i) => `<img src="${esc(u)}" alt="" class="${i ? '' : 'on'}">`).join('')}</div>` : ''}
             </div>
             <div>
@@ -49,9 +61,54 @@
           $('#main-img').src = e.target.src;
           for (const t of document.querySelectorAll('.thumbs img')) t.classList.toggle('on', t === e.target);
         });
+        // ----- 3D view (a view-only preview; the model file is never sent) -----
+        let viewer = null;
+        let spinning = true;
+        async function show3d() {
+          $('#photo-main').classList.add('hidden');
+          $('.thumbs')?.classList.add('hidden');
+          $('#model-view').classList.remove('hidden');
+          if (viewer) return;
+          try {
+            const { ModelViewer } = await import('/js/viewer.js');
+            viewer = new ModelViewer($('#model-view'), {
+              buildVolume: [s.printer.buildVolumeXmm, s.printer.buildVolumeYmm, s.printer.buildVolumeZmm],
+              background: s.appearance.surfaceColor,
+            });
+            viewer.setColor($('#colors .on')?.dataset.c || 'light gray');
+            let r = await fetch(p.model.previewUrl, { cache: 'no-store' });
+            if (r.status === 403) { // link expired: get a fresh one
+              const fresh = await api(`/api/products/${encodeURIComponent(p.id)}`);
+              r = await fetch(fresh.model.previewUrl, { cache: 'no-store' });
+            }
+            if (!r.ok) throw new Error();
+            viewer.loadPreview(await r.arrayBuffer());
+            viewer.setAutoRotate(spinning);
+            $('#model-loading').remove();
+          } catch {
+            $('#model-loading').textContent = 'The 3D view could not be loaded.';
+          }
+        }
+        function showPhotos() {
+          $('#model-view')?.classList.add('hidden');
+          $('#photo-main').classList.remove('hidden');
+          $('.thumbs')?.classList.remove('hidden');
+        }
+        $('.view-toggle')?.addEventListener('click', (e) => {
+          const v = e.target.dataset.view;
+          if (!v || e.target.disabled) return;
+          for (const b of document.querySelectorAll('.view-toggle button')) b.classList.toggle('on', b === e.target);
+          v === '3d' ? show3d() : showPhotos();
+        });
+        $('#model-view')?.addEventListener('contextmenu', (e) => e.preventDefault());
+        $('#mv-reset')?.addEventListener('click', () => viewer?.fit());
+        $('#mv-spin')?.addEventListener('click', () => { spinning = !spinning; viewer?.setAutoRotate(spinning); });
+        if (p.model && !p.images?.length) show3d();
+
         $('#colors')?.addEventListener('click', (e) => {
           if (!e.target.dataset.c) return;
           for (const b of document.querySelectorAll('#colors button')) b.classList.toggle('on', b === e.target);
+          viewer?.setColor(e.target.dataset.c);
         });
         $('#add')?.addEventListener('click', () => {
           const quantity = Math.min(Math.max(1, parseInt($('#qty').value, 10) || 1), max);

@@ -2,7 +2,7 @@
 
 A storefront for custom 3D prints, plus instant quotes for customers' own models.
 
-- **Shop:** products with photos, colors, stock, categories, search and sorting.
+- **Shop:** products with photos, colors, stock, categories, search and sorting. A product can also have a 3D model. Customers can turn it around in a 3D view, but the file itself is never sent to them (see below).
 - **Instant quote:** customers upload an STL, OBJ or 3MF file. They can rotate and zoom an interactive 3D preview and get a price right away. The price is based on material, color, infill, layer height, finish, quantity, supports and rush.
 - **Cart and checkout:** store items and custom prints go in one order. The server recomputes every price, so a customer can't change one in their browser.
 - **Admin** (`/admin`): requires your own login. It has orders (status, private notes, model downloads), products, uploaded files, admin users, and a settings page with every option: branding and colors, pricing formula, printer, materials, infill, layer heights, finishes, shipping, tax, checkout, email notifications, security, SEO, social links and policies. Settings can be backed up and restored.
@@ -57,6 +57,16 @@ npm run uninstall-service
 ```
 
 The automatic updates use the GitHub login you used for `git clone`. If they stop, the log says why.
+
+## Product 3D models
+
+When you add a 3D model to a product (Admin → Products), the original file is stored privately in `data/product-models/` and only admins can download it. Customers get a view-only copy made for the 3D view:
+
+- the shape rounded to a fine grid, in a format no slicer opens
+- scrambled with a new key every time it's loaded
+- only through a link that expires after 15 minutes
+
+This stops people from simply downloading your files. It can't stop a determined, technical person from capturing what their own browser draws; no website can.
 
 ## Where things are stored
 

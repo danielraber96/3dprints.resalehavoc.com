@@ -125,9 +125,48 @@ export class ModelViewer {
       }
     });
 
-    const wrapper = new THREE.Group();
     // 3MF files carry their own units; STL and OBJ use what the customer picked.
-    if (ext !== '3mf') object.scale.setScalar(UNIT_SCALE[unit] || 1);
+    return this.place(object, ext === '3mf' ? 1 : UNIT_SCALE[unit] || 1);
+  }
+
+  // Shows a product's view-only preview (see lib/preview.js on the server).
+  loadPreview(arrayBuffer) {
+    const HEADER = 36;
+    const dv = new DataView(arrayBuffer);
+    if (arrayBuffer.byteLength < HEADER || dv.getUint32(0, true) !== 0x31565048) throw new Error('Not a preview');
+    const tris = dv.getUint32(4, true);
+    const key = dv.getUint32(8, true);
+    const min = [0, 1, 2].map((a) => dv.getFloat32(12 + a * 4, true));
+    const max = [0, 1, 2].map((a) => dv.getFloat32(24 + a * 4, true));
+    const span = [0, 1, 2].map((a) => max[a] - min[a] || 1);
+
+    // unscramble (xorshift32 keystream)
+    const bytes = new Uint8Array(arrayBuffer.slice(HEADER));
+    let x = key >>> 0 || 1;
+    const next = () => { x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0; return x; };
+    const whole = bytes.length - (bytes.length % 4);
+    const words = new DataView(bytes.buffer);
+    for (let i = 0; i < whole; i += 4) words.setUint32(i, (words.getUint32(i, true) ^ next()) >>> 0, true);
+    if (whole < bytes.length) {
+      const k = next();
+      for (let i = whole, b = 0; i < bytes.length; i++, b++) bytes[i] ^= (k >>> (8 * b)) & 0xff;
+    }
+
+    const q = new Uint16Array(bytes.buffer, 0, tris * 9);
+    const pos = new Float32Array(tris * 9);
+    for (let i = 0; i < pos.length; i++) {
+      const a = i % 3;
+      pos[i] = min[a] + (q[i] / 65535) * span[a];
+    }
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geom.computeVertexNormals();
+    return this.place(new THREE.Mesh(geom, this.material), 1);
+  }
+
+  place(object, scale) {
+    const wrapper = new THREE.Group();
+    object.scale.setScalar(scale);
     // 3D printing files are Z-up; three.js is Y-up.
     object.rotation.x = -Math.PI / 2;
     wrapper.add(object);

@@ -103,6 +103,10 @@ input[type="checkbox"], input[type="radio"] { width: auto; accent-color: var(--p
 .product-detail { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; }
 .gallery .main { aspect-ratio: 1; border-radius: var(--radius); overflow: hidden; background: var(--surface); }
 .gallery .main img { width: 100%; height: 100%; object-fit: cover; }
+.view-toggle { display: inline-flex; gap: 4px; margin-bottom: 8px; background: var(--surface); border: 1px solid var(--border); border-radius: 999px; padding: 3px; }
+.view-toggle button { border: 0; background: none; color: var(--text); padding: 6px 14px; border-radius: 999px; cursor: pointer; font: inherit; font-size: .9rem; }
+.view-toggle button.on { background: var(--primary); color: #fff; }
+.view-toggle button:disabled { opacity: .4; cursor: default; }
 .thumbs { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
 .thumbs img { width: 64px; height: 64px; object-fit: cover; border-radius: 6px; cursor: pointer; opacity: .6; border: 2px solid transparent; }
 .thumbs img.on { opacity: 1; border-color: var(--primary); }
