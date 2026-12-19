@@ -14,10 +14,12 @@
     if (s) {
       const l = s.legal;
       $('main').innerHTML = `
-        <h1>Terms &amp; policies</h1>
-        <h2>Terms</h2><p class="prose">${esc(l.termsText)}</p>
-        <h2>Returns</h2><p class="prose">${esc(l.returnPolicyText)}</p>
-        <h2>Privacy</h2><p class="prose">${esc(l.privacyText)}</p>`;
+        <div class="policy">
+          <div class="page-head"><h1>Terms &amp; policies</h1><p>The small print, kept short and friendly.</p></div>
+          <section class="card"><h2 style="font-size:1.3rem">📝 Terms</h2><p class="prose" style="margin:0">${esc(l.termsText)}</p></section>
+          <section class="card"><h2 style="font-size:1.3rem">↩️ Returns</h2><p class="prose" style="margin:0">${esc(l.returnPolicyText)}</p></section>
+          <section class="card"><h2 style="font-size:1.3rem">🔒 Privacy</h2><p class="prose" style="margin:0">${esc(l.privacyText)}</p></section>
+        </div>`;
     }
   </script>
 </body>

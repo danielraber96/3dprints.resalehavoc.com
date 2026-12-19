@@ -8,14 +8,14 @@
 </head>
 <body>
   <main>
-    <h1>Your cart</h1>
+    <div class="page-head"><h1>Your cart</h1><p>Almost there! Check your items, then tell us where to send them.</p></div>
     <div class="cart-layout" id="layout">
       <section class="card">
         <div id="items"><p class="muted">Loading…</p></div>
         <div id="problems"></div>
       </section>
       <aside class="card" id="checkout">
-        <h2 style="font-size:1.25rem">Checkout</h2>
+        <h2 style="font-size:1.35rem">Checkout</h2>
         <form id="form" novalidate>
           <div class="field"><label for="shipping">Delivery</label><select id="shipping"></select></div>
           <div id="summary"></div>
@@ -28,7 +28,8 @@
           <label class="check field" id="terms-row"><input type="checkbox" id="terms"> <span>I accept the <a href="/terms" target="_blank">terms &amp; policies</a></span></label>
           <p class="muted" style="font-size:.9rem" id="payment-note"></p>
           <div id="form-error"></div>
-          <button class="btn block" id="place" type="submit">Place order</button>
+          <button class="btn block big" id="place" type="submit">Place order</button>
+          <p class="muted" style="text-align:center;font-size:.85rem;margin:10px 0 0">🔒 We only use your details for this order.</p>
         </form>
       </aside>
     </div>
@@ -68,7 +69,8 @@
       async function refresh() {
         const cart = getCart();
         if (!cart.length) {
-          $('#layout').innerHTML = `<div class="empty card" style="grid-column:1/-1"><h2>Your cart is empty</h2><p>${s.store.enabled ? '<a href="/">Browse the shop</a>' : ''}${s.store.enabled && s.quoting.enabled ? ' or ' : ''}${s.quoting.enabled ? '<a href="/quote">get an instant quote</a>' : ''}.</p></div>`;
+          $('.page-head p').textContent = '';
+          $('#layout').innerHTML = `<div class="empty" style="grid-column:1/-1"><div class="big-icon">🛒</div><h2>Your cart is empty</h2><p>${s.store.enabled ? '<a href="/">Browse the shop</a>' : ''}${s.store.enabled && s.quoting.enabled ? ' or ' : ''}${s.quoting.enabled ? '<a href="/quote">get an instant quote</a>' : ''}.</p></div>`;
           return;
         }
         try {
@@ -80,8 +82,8 @@
         $('#items').innerHTML = priced.items.map((i, idx) => `
           <div class="cart-item">
             ${i.type === 'product'
-              ? (i.image ? `<img class="thumb" src="${esc(i.image)}" alt="">` : '<div class="thumb">Print</div>')
-              : '<div class="thumb">3D file</div>'}
+              ? (i.image ? `<img class="thumb" src="${esc(i.image)}" alt="">` : '<div class="thumb">🖨️</div>')
+              : '<div class="thumb">🧊</div>'}
             <div>
               <div><strong>${esc(i.type === 'product' ? i.name : i.fileName)}</strong></div>
               <div class="muted" style="font-size:.9rem">${i.type === 'product' ? `${esc(i.color)}${i.color ? ' · ' : ''}${money(i.unitPrice, s)} each` : `Custom print · ${describe(i)}`}</div>
@@ -144,12 +146,13 @@
           });
           setCart([]);
           $('main').innerHTML = `
-            <div class="card" style="max-width:640px;margin:40px auto;text-align:center">
-              <h1>Order ${esc(res.number)} received</h1>
+            <div class="card thanks">
+              <div class="big-icon">🎉</div>
+              <h1>Thank you! Order ${esc(res.number)} is in.</h1>
               <p>${esc(res.message)}</p>
               <p class="price" style="font-size:1.4rem">Total: ${money(res.totals.total, s)}</p>
               <p class="muted">${esc(res.paymentInstructions)}</p>
-              <p><a class="btn" href="/">Back to the shop</a></p>
+              <p style="margin-top:20px"><a class="btn" href="/">Back to the home page</a></p>
             </div>`;
         } catch (err) {
           $('#form-error').innerHTML = `<div class="notice error">${esc(err.message)}</div>`;

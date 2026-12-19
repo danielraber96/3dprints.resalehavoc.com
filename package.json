@@ -18,6 +18,7 @@
     "uninstall-service": "bash scripts/uninstall-service.sh"
   },
   "dependencies": {
+    "@fontsource-variable/nunito": "^5.3.1",
     "bcryptjs": "^3.0.3",
     "cookie-session": "^2.1.1",
     "express": "^5.3.0",

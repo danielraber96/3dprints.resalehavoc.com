@@ -771,6 +771,7 @@ app.get('/api/admin/uploads/:id/download', (req, res) => {
 // ---------- static files ----------
 
 app.use('/vendor/three', express.static(path.join(__dirname, 'node_modules', 'three'), { maxAge: '7d' }));
+app.use('/vendor/nunito', express.static(path.join(__dirname, 'node_modules', '@fontsource-variable', 'nunito'), { maxAge: '30d' }));
 app.use('/media', express.static(store.MEDIA_DIR, { maxAge: '7d' }));
 app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'] }));
 

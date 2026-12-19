@@ -84,17 +84,63 @@ export function toast(msg, ms = 2500) {
 
 // ---------- layout ----------
 
-function applyTheme(s) {
+// Relative luminance of a #rrggbb color (0 = black, 1 = white).
+function luminance(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || '').trim());
+  if (!m) return 0.5;
+  const n = parseInt(m[1], 16);
+  const ch = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+}
+
+// White or near-black, whichever reads better on the given color.
+function textOn(hex) {
+  const L = luminance(hex);
+  return (1.05 / (L + 0.05)) >= ((L + 0.05) / 0.05) * 0.75 ? '#ffffff' : '#1d1917';
+}
+
+export function isDarkColor(hex) {
+  return luminance(hex) < 0.35;
+}
+
+// A CSS color for a material color name like "Dark Blue" or "Silk Gold".
+export function swatchColor(name) {
+  const n = String(name || '').toLowerCase().trim();
+  if (/clear|transparent|translucent/.test(n)) return 'linear-gradient(135deg,#e8f4ff,#b9d9f5)';
+  if (/natural/.test(n)) return '#efe6cf';
+  if (/gold/.test(n)) return 'linear-gradient(135deg,#f6d77a,#c79a26)';
+  if (/silver/.test(n)) return 'linear-gradient(135deg,#f0f2f5,#a6acb6)';
+  if (/rainbow|multi/.test(n)) return 'conic-gradient(#f55,#fb3,#5c5,#39f,#a5f,#f55)';
+  const ctx = document.createElement('canvas').getContext('2d');
+  for (const c of [n.replace(/\s+/g, ''), n.split(/\s+/).pop()]) {
+    ctx.fillStyle = '#010203';
+    ctx.fillStyle = c;
+    if (ctx.fillStyle !== '#010203') return ctx.fillStyle;
+  }
+  return '#d9dde4';
+}
+
+export function applyTheme(s) {
   const a = s.appearance;
   const r = document.documentElement.style;
   r.setProperty('--primary', a.primaryColor);
+  r.setProperty('--on-primary', textOn(a.primaryColor));
   r.setProperty('--accent', a.accentColor);
+  r.setProperty('--on-accent', textOn(a.accentColor));
   r.setProperty('--bg', a.backgroundColor);
   r.setProperty('--surface', a.surfaceColor);
   r.setProperty('--text', a.textColor);
   r.setProperty('--muted', a.mutedTextColor);
   r.setProperty('--radius', `${a.borderRadiusPx}px`);
   r.setProperty('--font', a.fontFamily);
+  document.documentElement.style.colorScheme = isDarkColor(a.backgroundColor) ? 'dark' : 'light';
+}
+
+function applyPageExtras(s) {
+  const a = s.appearance;
   if (a.customCss) {
     const st = document.createElement('style');
     st.textContent = a.customCss;
@@ -115,20 +161,25 @@ function applyTheme(s) {
   };
   meta('description', s.seo.metaDescription);
   meta('keywords', s.seo.metaKeywords);
+  meta('theme-color', a.backgroundColor);
 }
 
 function header(s, active) {
   const a = s.announcement;
   const links = [];
-  if (s.store.enabled) links.push(['/', s.store.title, 'shop']);
+  if (s.store.enabled) links.push(['/#shop', s.store.title, 'shop']);
   if (s.quoting.enabled) links.push(['/quote', s.quoting.title, 'quote']);
-  links.push(['/cart', `Cart <span id="cart-count" class="cart-count hidden">0</span>`, 'cart']);
   const logo = safeUrl(s.appearance.logoUrl);
+  const initial = esc((s.general.siteName || '?').trim().charAt(0).toUpperCase());
   return `
     ${a.enabled ? `<div class="announcement" style="background:${esc(a.backgroundColor)};color:${esc(a.textColor)}">${esc(a.text)}</div>` : ''}
     <header class="site-header"><div class="inner">
-      <a class="brand" href="/">${logo ? `<img src="${esc(logo)}" alt="">` : ''}<span>${esc(s.general.siteName)}</span></a>
-      <nav class="site-nav">${links.map(([href, label, key]) => `<a href="${href}" class="${key === active ? 'active' : ''}">${key === 'cart' ? label.replace(/^[^<]+/, esc) : esc(label)}</a>`).join('')}</nav>
+      <a class="brand" href="/">${logo ? `<img src="${esc(logo)}" alt="">` : `<span class="mark" aria-hidden="true">${initial}</span>`}<span>${esc(s.general.siteName)}</span></a>
+      <button class="nav-toggle" id="nav-toggle" aria-expanded="false" aria-controls="site-nav">Menu</button>
+      <nav class="site-nav" id="site-nav">
+        ${links.map(([href, label, key]) => `<a href="${href}" class="${key === active ? 'active' : ''}">${esc(label)}</a>`).join('')}
+        <a href="/cart" class="cart-link ${active === 'cart' ? 'active' : ''}">🛒 Cart <span id="cart-count" class="cart-count hidden">0</span></a>
+      </nav>
     </div></header>`;
 }
 
@@ -139,12 +190,33 @@ function footer(s) {
     ['YouTube', so.youtubeUrl], ['Etsy', so.etsyUrl], ['X', so.xUrl],
   ].filter(([, u]) => safeUrl(u));
   const g = s.general;
+  const contact = [
+    g.contactEmail && `<li><a href="mailto:${esc(g.contactEmail)}">${esc(g.contactEmail)}</a></li>`,
+    g.contactPhone && `<li><a href="tel:${esc(g.contactPhone.replace(/[^\d+]/g, ''))}">${esc(g.contactPhone)}</a></li>`,
+    g.businessAddress && `<li>${esc(g.businessAddress)}</li>`,
+  ].filter(Boolean).join('');
   return `<footer class="site-footer"><div class="inner">
     <div>
-      <div><strong>${esc(g.siteName)}</strong> · ${esc(s.appearance.footerText)}</div>
-      <div>${[g.contactEmail && `<a href="mailto:${esc(g.contactEmail)}">${esc(g.contactEmail)}</a>`, g.contactPhone && esc(g.contactPhone), g.businessAddress && esc(g.businessAddress)].filter(Boolean).join(' · ')}</div>
+      <h4>${esc(g.siteName)}</h4>
+      <p style="margin:0">${esc(s.appearance.footerText)}</p>
+      ${social.length ? `<div class="socials">${social.map(([n, u]) => `<a href="${esc(safeUrl(u))}" target="_blank" rel="noopener">${n}</a>`).join('')}</div>` : ''}
     </div>
-    <div class="socials">${social.map(([n, u]) => `<a href="${esc(safeUrl(u))}" target="_blank" rel="noopener">${n}</a>`).join('')}<a href="/terms">Terms &amp; policies</a></div>
+    <div>
+      <h4>Shop</h4>
+      <ul>
+        ${s.store.enabled ? `<li><a href="/#shop">${esc(s.store.title)}</a></li>` : ''}
+        ${s.quoting.enabled ? `<li><a href="/quote">${esc(s.quoting.title)}</a></li>` : ''}
+        <li><a href="/cart">Cart</a></li>
+      </ul>
+    </div>
+    <div>
+      <h4>Help</h4>
+      <ul>
+        ${contact}
+        <li><a href="/terms">Terms &amp; policies</a></li>
+      </ul>
+    </div>
+    <div class="fine">© ${new Date().getFullYear()} ${esc(g.siteName)}</div>
   </div></footer>`;
 }
 
@@ -153,13 +225,20 @@ function footer(s) {
 export async function initPage(active) {
   const s = await getSettings();
   applyTheme(s);
+  applyPageExtras(s);
   document.body.insertAdjacentHTML('afterbegin', header(s, active));
   document.body.insertAdjacentHTML('beforeend', footer(s));
   updateCartCount();
+  const toggle = $('#nav-toggle');
+  toggle?.addEventListener('click', () => {
+    const open = $('#site-nav').classList.toggle('open');
+    toggle.setAttribute('aria-expanded', String(open));
+  });
   const title = document.title;
   document.title = title ? `${title} · ${s.general.siteName}` : s.general.siteName;
   if (s.general.maintenanceMode) {
-    $('main').innerHTML = `<div class="maintenance"><div><h1>${esc(s.general.siteName)}</h1><p class="muted">${esc(s.general.maintenanceMessage)}</p></div></div>`;
+    $('main').className = '';
+    $('main').innerHTML = `<div class="maintenance"><div><div style="font-size:3rem">🛠️</div><h1>${esc(s.general.siteName)}</h1><p class="muted" style="font-size:1.15rem">${esc(s.general.maintenanceMessage)}</p></div></div>`;
     return null;
   }
   return s;

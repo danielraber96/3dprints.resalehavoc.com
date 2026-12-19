@@ -5,62 +5,134 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title></title>
   <link rel="stylesheet" href="/css/site.css">
+  <script type="importmap">
+    { "imports": { "three": "/vendor/three/build/three.module.js", "three/addons/": "/vendor/three/examples/jsm/" } }
+  </script>
 </head>
 <body>
-  <main>
-    <section class="hero" id="hero"></section>
-    <section id="shop">
-      <div class="toolbar">
-        <h2 id="shop-title" style="margin:0 auto 0 0"></h2>
-        <div class="field"><label for="search">Search</label><input id="search" type="search" placeholder="Search prints"></div>
-        <div class="field"><label for="category">Category</label><select id="category"><option value="">All</option></select></div>
-        <div class="field"><label for="sort">Sort</label>
-          <select id="sort">
-            <option value="featured">Featured</option>
-            <option value="newest">Newest</option>
-            <option value="price-asc">Price: low to high</option>
-            <option value="price-desc">Price: high to low</option>
-            <option value="name">Name</option>
-          </select>
-        </div>
-      </div>
-      <div class="grid" id="grid"></div>
-      <div style="text-align:center;margin-top:24px"><button class="btn secondary hidden" id="more">Show more</button></div>
-    </section>
-  </main>
+  <main class="home" id="home"></main>
   <script type="module">
-    import { initPage, api, esc, money, safeUrl, $ } from '/js/common.js';
+    import { initPage, api, esc, money, safeUrl, swatchColor, $ } from '/js/common.js';
 
     const s = await initPage('shop');
     if (s) {
       const a = s.appearance;
-      const hero = safeUrl(a.heroImageUrl);
-      if (!hero) $('#hero').style.gridTemplateColumns = '1fr';
-      $('#hero').innerHTML = `
-        <div>
-          <h1>${esc(a.heroTitle)}</h1>
-          <p>${esc(a.heroSubtitle)}</p>
-          <div class="actions">
-            ${s.quoting.enabled ? `<a class="btn" href="/quote">Get an instant quote</a>` : ''}
-            ${s.store.enabled ? `<a class="btn secondary" href="#shop">Browse the shop</a>` : ''}
-          </div>
-        </div>
-        <div>${hero ? `<img src="${esc(hero)}" alt="">` : ''}</div>`;
+      const h = s.home;
+      const heroImg = safeUrl(a.heroImageUrl);
+      const hero3d = !heroImg && h.showHero3d;
+      const colors = new Set(s.materials.flatMap((m) => String(m.colors).split(',').map((c) => c.trim()).filter(Boolean)));
+      const shop = s.store.enabled && h.showShop;
+      const quote = s.quoting.enabled;
 
-      if (!s.store.enabled) {
-        $('#shop').remove();
-      } else {
-        $('#shop-title').textContent = s.store.title;
+      const sections = [];
+
+      // hero
+      sections.push(`
+        <section class="hero ${heroImg || hero3d ? '' : 'no-visual'}">
+          <div class="wrap">
+            <div>
+              ${a.heroEyebrow ? `<div class="eyebrow">${esc(a.heroEyebrow)}</div>` : ''}
+              <h1>${esc(a.heroTitle)}</h1>
+              <p class="lead">${esc(a.heroSubtitle)}</p>
+              <div class="actions">
+                ${quote ? `<a class="btn big" href="/quote">${esc(h.ctaButtonText || 'Get an instant quote')}</a>` : ''}
+                ${shop ? `<a class="btn secondary big" href="#shop">Browse prints</a>` : ''}
+              </div>
+              <div class="hero-points">
+                ${quote ? `<span>Price in seconds</span><span>${s.quoting.allowedExtensions.map((e) => e.toUpperCase()).join(', ')} files</span>` : ''}
+                <span>Ships in about ${esc(s.pricing.standardTurnaroundDays)} days</span>
+              </div>
+            </div>
+            ${heroImg ? `<div class="hero-visual"><img src="${esc(heroImg)}" alt=""></div>` : ''}
+            ${hero3d ? `<div class="hero-visual" id="hero-3d"><div class="blob"></div>
+              <div class="tag t1"><span class="dot"></span>${s.materials.length} material${s.materials.length === 1 ? '' : 's'}</div>
+              <div class="tag t2">🎨 ${colors.size} color${colors.size === 1 ? '' : 's'}</div></div>` : ''}
+          </div>
+        </section>`);
+
+      // features
+      if (h.showFeatures && h.features.length) {
+        sections.push(`<section class="section" style="padding-top:12px"><div class="wrap"><div class="features">
+          ${h.features.map((f) => `<div class="feature"><div class="icon" aria-hidden="true">${esc(f.icon)}</div><h3>${esc(f.title)}</h3><p>${esc(f.text)}</p></div>`).join('')}
+        </div></div></section>`);
+      }
+
+      // how it works
+      if (quote && h.showSteps && h.steps.length) {
+        sections.push(`<section class="section tint"><div class="wrap">
+          <div class="section-head"><h2>${esc(h.stepsTitle)}</h2></div>
+          <div class="steps">${h.steps.map((st) => `<div class="step"><h3>${esc(st.title)}</h3><p>${esc(st.text)}</p></div>`).join('')}</div>
+          <div class="center-cta"><a class="btn" href="/quote">${esc(h.ctaButtonText || 'Get an instant quote')}</a></div>
+        </div></section>`);
+      }
+
+      // shop
+      if (shop) {
+        sections.push(`<section class="section" id="shop"><div class="wrap">
+          <div class="section-head"><h2>${esc(h.shopTitle || s.store.title)}</h2>${h.shopSubtitle ? `<p>${esc(h.shopSubtitle)}</p>` : ''}</div>
+          <div class="toolbar">
+            <div class="chips" id="cats"></div>
+            <div class="tools-right">
+              <input id="search" type="search" placeholder="🔍 Search prints" aria-label="Search prints">
+              <select id="sort" aria-label="Sort">
+                <option value="featured">Featured first</option>
+                <option value="newest">Newest</option>
+                <option value="price-asc">Price: low to high</option>
+                <option value="price-desc">Price: high to low</option>
+                <option value="name">Name</option>
+              </select>
+            </div>
+          </div>
+          <div class="grid" id="grid"></div>
+          <div class="center-cta"><button class="btn secondary hidden" id="more">Show more</button></div>
+        </div></section>`);
+      }
+
+      // materials
+      if (h.showMaterials && s.materials.length) {
+        sections.push(`<section class="section tint"><div class="wrap">
+          <div class="section-head"><h2>${esc(h.materialsTitle)}</h2></div>
+          <div class="materials">${s.materials.map((m) => {
+            const cs = String(m.colors).split(',').map((c) => c.trim()).filter(Boolean);
+            return `<div class="material"><h3>${esc(m.name)}</h3><p>${esc(m.description)}</p>
+              <div class="dots">${cs.map((c) => `<span title="${esc(c)}" style="background:${esc(swatchColor(c))}"></span>`).join('')}</div></div>`;
+          }).join('')}</div>
+        </div></section>`);
+      }
+
+      // call to action
+      if (quote && h.showCta) {
+        sections.push(`<section class="section"><div class="wrap"><div class="cta-band">
+          <div><h2>${esc(h.ctaTitle)}</h2><p>${esc(h.ctaText)}</p></div>
+          <a class="btn big" href="/quote">${esc(h.ctaButtonText || 'Get an instant quote')}</a>
+        </div></div></section>`);
+      }
+
+      // FAQ
+      if (h.showFaq && h.faq.length) {
+        sections.push(`<section class="section" style="padding-top:12px"><div class="wrap">
+          <div class="section-head"><h2>${esc(h.faqTitle)}</h2></div>
+          <div class="faq">${h.faq.map((f) => `<details><summary>${esc(f.question)}</summary><p>${esc(f.answer)}</p></details>`).join('')}</div>
+        </div></section>`);
+      }
+
+      $('#home').innerHTML = sections.join('');
+
+      if (hero3d) {
+        import('/js/hero3d.js').then(({ startHero3d }) => startHero3d($('#hero-3d'), a.primaryColor, a.accentColor)).catch(() => {});
+      }
+
+      if (shop) {
         $('#sort').value = s.store.defaultSort;
         const products = await api('/api/products');
         const cats = [...new Set(products.map((p) => p.category).filter(Boolean))].sort();
-        $('#category').insertAdjacentHTML('beforeend', cats.map((c) => `<option>${esc(c)}</option>`).join(''));
+        let cat = '';
+        $('#cats').innerHTML = cats.length ? ['', ...cats].map((c) => `<button type="button" data-cat="${esc(c)}" class="${c === '' ? 'on' : ''}">${c ? esc(c) : 'All'}</button>`).join('') : '';
         const perPage = Math.max(1, s.store.productsPerPage);
         let shown = perPage;
 
         const render = () => {
           const q = $('#search').value.trim().toLowerCase();
-          const cat = $('#category').value;
           const sort = $('#sort').value;
           let list = products.filter((p) => (!cat || p.category === cat) && (!q || `${p.name} ${p.description} ${p.category}`.toLowerCase().includes(q)));
           const by = {
@@ -76,23 +148,33 @@
           $('#grid').innerHTML = list.length
             ? list.map((p) => `
               <a class="product-card" href="/product?id=${encodeURIComponent(p.id)}">
-                <div class="img">${p.images?.[0] ? `<img src="${esc(p.images[0])}" alt="" loading="lazy">` : 'No photo'}</div>
+                <div class="img">${p.images?.[0] ? `<img src="${esc(p.images[0])}" alt="" loading="lazy">` : (p.model ? '<span style="font-size:2.4rem">🧊</span>' : '<span style="font-size:2.4rem">🖨️</span>')}</div>
                 <div class="body">
                   <h3>${esc(p.name)}</h3>
                   <div class="price">${money(p.price, s)}${p.compareAtPrice > p.price ? `<s>${money(p.compareAtPrice, s)}</s>` : ''}</div>
-                  <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">
+                  <div class="badges">
                     ${p.featured ? '<span class="badge hot">Featured</span>' : ''}
-                    ${p.model ? '<span class="badge">3D view</span>' : ''}
+                    ${p.compareAtPrice > p.price ? '<span class="badge hot">Sale</span>' : ''}
+                    ${p.model ? '<span class="badge cool">3D view</span>' : ''}
                     ${!p.inStock ? '<span class="badge">Out of stock</span>' : p.lowStock ? '<span class="badge">Only a few left</span>' : ''}
                     ${p.stock != null && p.inStock ? `<span class="badge">${p.stock} in stock</span>` : ''}
                   </div>
                 </div>
               </a>`).join('')
-            : `<div class="empty">No prints here yet.${s.quoting.enabled ? ' <a href="/quote">Upload your own model</a> for an instant quote.' : ''}</div>`;
+            : `<div class="empty"><div class="big-icon">🧩</div><h3>${q || cat ? 'Nothing matches that' : 'New prints are on the way'}</h3>
+                <p style="margin:0">${quote ? 'In the meantime, <a href="/quote">upload your own model</a> for an instant quote.' : 'Check back soon.'}</p></div>`;
         };
-        for (const id of ['#search', '#category', '#sort']) $(id).addEventListener('input', () => { shown = perPage; render(); });
+        $('#cats').addEventListener('click', (e) => {
+          if (e.target.dataset.cat === undefined) return;
+          cat = e.target.dataset.cat;
+          for (const b of document.querySelectorAll('#cats button')) b.classList.toggle('on', b === e.target);
+          shown = perPage;
+          render();
+        });
+        for (const id of ['#search', '#sort']) $(id).addEventListener('input', () => { shown = perPage; render(); });
         $('#more').addEventListener('click', () => { shown += perPage; render(); });
         render();
+        if (location.hash === '#shop') $('#shop').scrollIntoView();
       }
     }
   </script>

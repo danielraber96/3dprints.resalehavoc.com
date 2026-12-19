@@ -1,4 +1,4 @@
-import { api, esc, $ } from '/js/common.js';
+import { api, esc, applyTheme, $ } from '/js/common.js';
 
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 let publicSettings = null;
@@ -27,6 +27,8 @@ async function call(url, opts) {
 // ======================= auth =======================
 
 async function start() {
+  // The admin area uses the same colors and font as the shop.
+  try { applyTheme(await api('/api/public/settings')); } catch { /* defaults */ }
   const st = await api('/api/admin/status');
   if (st.loggedIn) return showApp();
   showAuth(st);
@@ -537,7 +539,7 @@ async function renderAccount() {
 // ======================= settings =======================
 
 const SECTION_TITLES = {
-  general: 'General', appearance: 'Appearance', announcement: 'Announcement bar', store: 'Shop', quoting: 'Quoting',
+  general: 'General', appearance: 'Appearance', announcement: 'Announcement bar', home: 'Home page', store: 'Shop', quoting: 'Quoting',
   pricing: 'Pricing', printer: 'Printer', materials: 'Materials', infillOptions: 'Infill options', layerHeights: 'Layer heights',
   finishes: 'Finishes', shipping: 'Shipping', checkout: 'Checkout', orders: 'Orders', notifications: 'Email notifications',
   security: 'Security', seo: 'Search engines (SEO)', social: 'Social links', legal: 'Terms & policies',
@@ -546,7 +548,7 @@ const SELECTS = {
   'quoting.defaultUnit': [['mm', 'Millimeters'], ['cm', 'Centimeters'], ['in', 'Inches']],
   'store.defaultSort': [['featured', 'Featured'], ['newest', 'Newest'], ['price-asc', 'Price: low to high'], ['price-desc', 'Price: high to low'], ['name', 'Name']],
 };
-const LABEL_FIXES = { mm: 'mm', mb: 'MB', gcm3: '(g/cm³)', kg: 'kg', cm2: 'cm²', mm3: 'mm³', url: 'URL', px: '(px)', css: 'CSS', smtp: 'SMTP', seo: 'SEO', id: 'ID', xmm: 'X (mm)', ymm: 'Y (mm)', zmm: 'Z (mm)', sec: 'second', tpu: 'TPU' };
+const LABEL_FIXES = { mm: 'mm', mb: 'MB', gcm3: '(g/cm³)', kg: 'kg', cm2: 'cm²', mm3: 'mm³', url: 'URL', px: '(px)', css: 'CSS', smtp: 'SMTP', seo: 'SEO', id: 'ID', hero3d: 'hero 3D shape', xmm: 'X (mm)', ymm: 'Y (mm)', zmm: 'Z (mm)', sec: 'second', tpu: 'TPU', cta: 'call-to-action', faq: 'FAQ' };
 
 function labelFor(key) {
   const words = key.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').split(' ');
@@ -614,7 +616,8 @@ async function renderSettings() {
       const dp = esc(JSON.stringify([...rowPath, key]));
       if (typeof template[key] === 'boolean') return `<input type="checkbox" data-path="${dp}" ${val ? 'checked' : ''}>`;
       if (typeof template[key] === 'number') return `<input type="number" step="any" data-path="${dp}" value="${val}" style="width:100px">`;
-      if (/description|colors/i.test(key)) return `<textarea rows="2" data-path="${dp}">${esc(val)}</textarea>`;
+      if (/description|colors|text|answer|question/i.test(key)) return `<textarea rows="2" data-path="${dp}">${esc(val)}</textarea>`;
+      if (key === 'icon') return `<input data-path="${dp}" value="${esc(val)}" style="width:64px;text-align:center;font-size:1.2rem">`;
       return `<input data-path="${dp}" value="${esc(val)}" style="${key === 'id' ? 'width:110px' : ''}">`;
     };
     return `
@@ -749,6 +752,7 @@ async function renderSettings() {
         dirty = false;
         draw();
         publicSettings = await api('/api/public/settings');
+        applyTheme(publicSettings);
         flash($('#settings-msg'), 'Settings saved. The site is using them now.');
       } catch (err) {
         flash($('#settings-msg'), err.message, 'error');

@@ -2,11 +2,12 @@
 .auth form { width: 100%; max-width: 380px; }
 
 .admin { display: grid; grid-template-columns: 220px 1fr; min-height: 100vh; }
-.admin-nav { background: var(--surface); border-right: 1px solid var(--border); padding: 18px 12px; display: flex; flex-direction: column; gap: 4px; position: sticky; top: 0; height: 100vh; }
-.admin-brand { font-weight: 800; font-size: 1.2rem; padding: 4px 12px 14px; }
-.admin-nav button, .admin-nav a { background: none; border: 0; color: var(--text); text-align: left; padding: 9px 12px; border-radius: var(--radius); font: inherit; cursor: pointer; text-decoration: none; }
+.admin-nav { background: var(--surface); border-right: 1px solid var(--border); padding: 20px 14px; box-shadow: var(--shadow-sm); display: flex; flex-direction: column; gap: 4px; position: sticky; top: 0; height: 100vh; }
+.admin-brand { font-weight: 900; font-size: 1.25rem; padding: 4px 12px 16px; display: flex; align-items: center; gap: 10px; }
+.admin-brand::before { content: '⚙'; width: 34px; height: 34px; border-radius: 11px; display: grid; place-items: center; background: var(--primary); color: var(--on-primary); font-size: 1.05rem; }
+.admin-nav button, .admin-nav a { background: none; border: 0; color: var(--text); text-align: left; padding: 10px 14px; border-radius: 999px; font: inherit; font-weight: 700; cursor: pointer; text-decoration: none; }
 .admin-nav button:hover, .admin-nav a:hover { background: color-mix(in srgb, var(--text) 8%, transparent); }
-.admin-nav button.on { background: var(--primary); color: #fff; }
+.admin-nav button.on { background: var(--primary); color: var(--on-primary); }
 .admin-nav .spacer { flex: 1; }
 .admin-main { padding: 28px 32px 80px; max-width: 1300px; width: 100%; margin: 0; }
 @media (max-width: 800px) {
@@ -27,7 +28,7 @@ table.list tr.click:hover td { background: color-mix(in srgb, var(--text) 4%, tr
 table.list img { width: 44px; height: 44px; object-fit: cover; border-radius: 6px; }
 .wrap-x { overflow-x: auto; }
 
-.panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 20px; margin-bottom: 18px; }
+.panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 22px; margin-bottom: 18px; box-shadow: var(--shadow-sm); }
 .panel h2 { font-size: 1.15rem; }
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; }
 .kv div:nth-child(odd) { color: var(--muted); }
@@ -62,5 +63,9 @@ table.edit textarea { min-width: 200px; }
 .image-list .img { position: relative; }
 .image-list img { width: 90px; height: 90px; object-fit: cover; border-radius: 8px; }
 .image-list button { position: absolute; top: 4px; right: 4px; background: rgba(0,0,0,.7); color: #fff; border: 0; border-radius: 6px; cursor: pointer; padding: 1px 6px; }
-.image-list .img:first-child::after { content: 'Main'; position: absolute; left: 4px; bottom: 4px; font-size: .7rem; background: var(--primary); color: #fff; padding: 0 5px; border-radius: 4px; }
-.status-pill { padding: 2px 10px; border-radius: 999px; font-size: .8rem; background: color-mix(in srgb, var(--accent) 22%, transparent); white-space: nowrap; }
+.image-list .img:first-child::after { content: 'Main'; position: absolute; left: 4px; bottom: 4px; font-size: .7rem; background: var(--primary); color: var(--on-primary); padding: 0 5px; border-radius: 4px; }
+.status-pill { padding: 3px 11px; border-radius: 999px; font-size: .8rem; font-weight: 800; background: var(--accent-soft); color: color-mix(in srgb, var(--accent) 80%, var(--text)); white-space: nowrap; }
+.admin-main h1 { font-size: 1.9rem; }
+.auth .card { box-shadow: var(--shadow); }
+.auth::before { content: ''; position: fixed; inset: 0; z-index: -1; background: radial-gradient(600px 400px at 85% 10%, color-mix(in srgb, var(--primary) 16%, transparent), transparent), radial-gradient(500px 400px at 10% 90%, color-mix(in srgb, var(--accent) 14%, transparent), transparent); }
+table.list tr:last-child td { border-bottom: 0; }

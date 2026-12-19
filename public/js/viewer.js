@@ -29,6 +29,8 @@ export class ModelViewer {
   constructor(container, { buildVolume = [256, 256, 256], background = '#181b22' } = {}) {
     this.container = container;
     this.buildVolume = buildVolume;
+    // light or dark print bed, to suit the page
+    this.light = new THREE.Color(background).getHSL({}).l > 0.5;
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -73,7 +75,7 @@ export class ModelViewer {
     const [x, y, z] = this.buildVolume; // printer X/Y is the floor, Z is up
     const plate = new THREE.Mesh(
       new THREE.PlaneGeometry(x, y),
-      new THREE.MeshBasicMaterial({ color: 0x2a2f3a, transparent: true, opacity: 0.55, side: THREE.DoubleSide })
+      new THREE.MeshBasicMaterial({ color: this.light ? 0xf1ebe4 : 0x2a2f3a, transparent: true, opacity: this.light ? 0.9 : 0.55, side: THREE.DoubleSide })
     );
     plate.rotation.x = -Math.PI / 2;
     this.bed.add(plate);
@@ -84,11 +86,11 @@ export class ModelViewer {
     for (let j = -y / 2; j <= y / 2 + 1e-6; j += step) pts.push(-x / 2, 0.01, j, x / 2, 0.01, j);
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
-    this.bed.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0x3d4452 })));
+    this.bed.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: this.light ? 0xdcd2c7 : 0x3d4452 })));
 
     this.volumeBox = new THREE.LineSegments(
       new THREE.EdgesGeometry(new THREE.BoxGeometry(x, z, y)),
-      new THREE.LineBasicMaterial({ color: 0x55607a, transparent: true, opacity: 0.6 })
+      new THREE.LineBasicMaterial({ color: this.light ? 0xb3a698 : 0x55607a, transparent: true, opacity: 0.6 })
     );
     this.volumeBox.position.y = z / 2;
     this.volumeBox.visible = false;
