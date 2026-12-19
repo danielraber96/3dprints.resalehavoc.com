@@ -74,6 +74,9 @@
           <div id="fit-warning"></div>
           <table class="breakdown" id="breakdown"></table>
           <button class="btn block" id="add" style="margin-top:16px">Add to cart</button>
+          <button class="btn secondary block" id="save" style="margin-top:8px">Save quote</button>
+          <div id="save-result"></div>
+          <p class="muted" style="font-size:.85rem" id="keep-note"></p>
           <p class="muted" style="font-size:.85rem" id="disclaimer"></p>
         </div>
         <p class="muted" id="price-placeholder">Upload a model to see your price.</p>
@@ -93,6 +96,7 @@
       $('#title').textContent = q.title;
       $('#intro').textContent = q.intro;
       $('#disclaimer').textContent = q.disclaimer;
+      if (!q.allowSavingQuotes) $('#save').classList.add('hidden');
       const exts = q.allowedExtensions;
       $('#file').accept = exts.map((e) => '.' + e).join(',');
       $('#drop-hint').textContent = `${exts.map((e) => e.toUpperCase()).join(', ')} · up to ${q.maxFileSizeMB} MB`;
@@ -153,6 +157,44 @@
         ].map(([k, v]) => `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('');
       }
 
+      function ensureViewer() {
+        if (viewer) return;
+        viewer = new ModelViewer($('#viewer'), {
+          buildVolume: [s.printer.buildVolumeXmm, s.printer.buildVolumeYmm, s.printer.buildVolumeZmm],
+          background: s.appearance.surfaceColor,
+        });
+        viewer.setColor(color);
+      }
+
+      function updateKeepNote() {
+        const mins = Number(q.unsavedUploadExpiryMinutes);
+        $('#keep-note').textContent = upload && !upload.kept && mins > 0
+          ? `Your file is kept for ${mins} minutes. Add it to your cart${q.allowSavingQuotes ? ' or save the quote' : ''} to keep it longer.`
+          : '';
+      }
+
+      // Uploads the current file again, quietly. Used when the earlier upload
+      // expired while the visitor was still on the page.
+      async function reupload() {
+        const fd = new FormData();
+        fd.append('file', currentFile);
+        fd.append('unit', $('#unit').value);
+        fd.append('options', JSON.stringify(options()));
+        upload = await api('/api/quote/upload', { method: 'POST', body: fd });
+        updateKeepNote();
+      }
+
+      // Runs fn(uploadId); if the upload has expired and we still have the file, uploads it again and retries.
+      async function withUpload(fn) {
+        try {
+          return await fn(upload.uploadId);
+        } catch (e) {
+          if (!/expired/i.test(e.message) || !currentFile) throw e;
+          await reupload();
+          return fn(upload.uploadId);
+        }
+      }
+
       async function handleFile(file) {
         showError('');
         const ext = file.name.split('.').pop().toLowerCase();
@@ -172,13 +214,8 @@
         $('#unit').disabled = !unitSelectable;
         $('#unit').title = ext === '3mf' ? '3MF files include their own units' : '';
 
-        if (!viewer) {
-          viewer = new ModelViewer($('#viewer'), {
-            buildVolume: [s.printer.buildVolumeXmm, s.printer.buildVolumeYmm, s.printer.buildVolumeZmm],
-            background: s.appearance.surfaceColor,
-          });
-          viewer.setColor(color);
-        }
+        ensureViewer();
+        $('#save-result').innerHTML = '';
 
         const fd = new FormData();
         fd.append('file', file);
@@ -193,6 +230,7 @@
           const res = await api('/api/quote/upload', { method: 'POST', body: fd });
           if (currentFile !== file) return; // a newer file was chosen meanwhile
           upload = res;
+          updateKeepNote();
           renderStats(res.metrics);
           showQuote(res.quote);
         } catch (e) {
@@ -238,7 +276,7 @@
         timer = setTimeout(async () => {
           const mine = ++seq;
           try {
-            const qt = await api('/api/quote/price', { method: 'POST', body: { uploadId: upload.uploadId, options: options() } });
+            const qt = await withUpload((id) => api('/api/quote/price', { method: 'POST', body: { uploadId: id, options: options() } }));
             if (mine === seq) showQuote(qt);
           } catch (e) {
             showError(e.message);
@@ -274,8 +312,15 @@
       $('#v-wire').addEventListener('click', () => { wire = !wire; viewer?.setWireframe(wire); });
       $('#v-volume').addEventListener('click', () => { vol = !vol; viewer?.showBuildVolume(vol); viewer?.fit(); });
 
-      $('#add').addEventListener('click', () => {
+      $('#add').addEventListener('click', async () => {
         if (!upload || !lastQuote) return;
+        try {
+          await withUpload((id) => api('/api/quote/keep', { method: 'POST', body: { uploadId: id } }));
+        } catch (e) {
+          return showError(e.message);
+        }
+        upload.kept = true;
+        updateKeepNote();
         const o = options();
         addToCart({ type: 'custom', uploadId: upload.uploadId, fileName: upload.fileName, quantity: o.quantity, options: o });
         toast(`${upload.fileName} added to your cart`);
@@ -283,8 +328,70 @@
         setTimeout(() => { $('#add').textContent = 'Add to cart'; }, 3000);
       });
 
+      $('#save').addEventListener('click', async () => {
+        if (!upload) return;
+        try {
+          const res = await withUpload((id) => api('/api/quote/save', { method: 'POST', body: { uploadId: id, options: options() } }));
+          upload.kept = true;
+          updateKeepNote();
+          const url = new URL(res.url, location.origin).href;
+          history.replaceState(null, '', res.url);
+          $('#save-result').innerHTML = `
+            <div class="notice ok">Quote saved. Bookmark this page or keep this link to come back to it:
+              <div style="display:flex;gap:6px;margin-top:8px"><input id="save-link" readonly value="${esc(url)}"><button class="btn small" id="copy-link" type="button">Copy</button></div>
+            </div>`;
+          $('#copy-link').addEventListener('click', async () => {
+            $('#save-link').select();
+            try { await navigator.clipboard.writeText(url); } catch { document.execCommand('copy'); }
+            toast('Link copied');
+          });
+        } catch (e) {
+          showError(e.message);
+        }
+      });
+
+      // ----- reopen a saved quote (/quote?saved=...) -----
+      async function openSaved(id) {
+        try {
+          const saved = await api(`/api/quote/saved/${encodeURIComponent(id)}`);
+          const o = saved.options;
+          $('#material').value = o.materialId;
+          color = o.color;
+          renderColors();
+          $('#infill').value = String(o.infillPercent);
+          $('#layer').value = String(o.layerHeightMm);
+          $('#finish').value = o.finishId;
+          renderFinishDesc();
+          $('#qty').value = o.quantity;
+          $('#supports').checked = o.supports;
+          $('#rush').checked = o.rush;
+          $('#unit').value = saved.unit;
+          $('#unit').disabled = saved.ext === '3mf' || !q.allowUnitSelection;
+
+          upload = { uploadId: saved.uploadId, fileName: saved.fileName, ext: saved.ext, metrics: saved.metrics, kept: true };
+          $('#drop').classList.add('hidden');
+          $('#viewer-wrap').classList.remove('hidden');
+          $('#file-name').textContent = saved.fileName;
+          renderStats(saved.metrics);
+          showQuote(saved.quote);
+          updateKeepNote();
+          $('#save-result').innerHTML = '<div class="notice info">This is your saved quote. Prices use our current rates.</div>';
+
+          ensureViewer();
+          const blob = await fetch(`/api/quote/saved/${encodeURIComponent(id)}/file`).then((r) => { if (!r.ok) throw new Error(); return r.blob(); });
+          currentFile = new File([blob], saved.fileName);
+          await viewer.load(currentFile, saved.ext, saved.unit).catch(() => toast('The 3D preview could not be shown, but your quote still works.', 4000));
+        } catch (e) {
+          showError(e.message || 'This saved quote could not be opened.');
+        } finally {
+          $('#viewer-loading').classList.add('hidden');
+        }
+      }
+
       renderColors();
       renderFinishDesc();
+      const savedId = new URLSearchParams(location.search).get('saved');
+      if (savedId) openSaved(savedId);
     }
   </script>
 </body>

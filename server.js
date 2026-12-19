@@ -190,7 +190,7 @@ app.post(
     const id = store.newId(16);
     fs.writeFileSync(path.join(store.UPLOAD_DIR, `${id}.${ext}`), req.file.buffer);
     const fileName = path.basename(req.file.originalname).replace(/[^\w.\- ()]+/g, '_').slice(0, 120);
-    store.get().uploads[id] = { id, fileName, ext, unit, metrics, size: req.file.size, createdAt: new Date().toISOString(), orderId: null };
+    store.get().uploads[id] = { id, fileName, ext, unit, metrics, size: req.file.size, createdAt: new Date().toISOString(), keptAt: null, saved: null, orderId: null };
     store.save();
 
     let opts = {};
@@ -199,14 +199,61 @@ app.post(
   })
 );
 
+const EXPIRED = 'That upload has expired. Please upload the file again.';
+
 app.post(
   '/api/quote/price',
   wrap(async (req, res) => {
     const u = store.get().uploads[req.body.uploadId];
-    if (!u) throw new HttpError(404, 'That upload has expired. Please upload the file again.');
+    if (!u) throw new HttpError(404, EXPIRED);
     res.json(quotePart(settings(), u.metrics, req.body.options || {}));
   })
 );
+
+// Uploads are deleted after a short time unless they are kept: added to a
+// cart, or saved as a quote. Kept files follow the longer retention setting.
+function keepUpload(u) {
+  if (!u.keptAt) {
+    u.keptAt = new Date().toISOString();
+    return true;
+  }
+  return false;
+}
+
+// Called when a customer adds a custom model to their cart.
+app.post('/api/quote/keep', (req, res) => {
+  const u = store.get().uploads[req.body.uploadId];
+  if (!u) return res.status(404).json({ error: EXPIRED });
+  if (keepUpload(u)) store.save();
+  res.json({ ok: true });
+});
+
+// Save a quote so the customer can come back to it with a link.
+app.post('/api/quote/save', (req, res) => {
+  if (!settings().quoting.allowSavingQuotes) return res.status(403).json({ error: 'Saving quotes is turned off.' });
+  const u = store.get().uploads[req.body.uploadId];
+  if (!u) return res.status(404).json({ error: EXPIRED });
+  const q = quotePart(settings(), u.metrics, req.body.options || {});
+  keepUpload(u);
+  u.saved = { at: new Date().toISOString(), options: q.options };
+  store.save();
+  res.json({ url: `/quote?saved=${u.id}`, quote: q });
+});
+
+// Reopen a saved quote. Prices are worked out again with today's settings.
+app.get('/api/quote/saved/:id', (req, res) => {
+  const u = store.get().uploads[req.params.id];
+  if (!u || !u.saved) return res.status(404).json({ error: 'This saved quote has expired or was removed.' });
+  res.json({ uploadId: u.id, fileName: u.fileName, ext: u.ext, unit: u.unit, metrics: u.metrics, options: u.saved.options, quote: quotePart(settings(), u.metrics, u.saved.options) });
+});
+
+// The model file of a saved quote, for the 3D preview.
+app.get('/api/quote/saved/:id/file', (req, res) => {
+  const u = store.get().uploads[req.params.id];
+  if (!u || !u.saved) return res.status(404).json({ error: 'This saved quote has expired or was removed.' });
+  res.set('Cache-Control', 'private, max-age=3600');
+  res.sendFile(path.join(store.UPLOAD_DIR, `${u.id}.${u.ext}`));
+});
 
 // Price a cart. Every price is computed here; the browser's numbers are never trusted.
 function priceItems(items) {
@@ -220,6 +267,7 @@ function priceItems(items) {
     if (raw.type === 'custom') {
       const u = d.uploads[raw.uploadId];
       if (!u) { problems.push('A custom model in your cart has expired. Please upload it again.'); continue; }
+      if (keepUpload(u)) store.save();
       const q = quotePart(s, u.metrics, { ...raw.options, quantity: raw.options?.quantity ?? raw.quantity });
       if (!q.fits) problems.push(`${u.fileName} is too big for our printer.`);
       priced.push({ type: 'custom', uploadId: u.id, fileName: u.fileName, quantity: q.options.quantity, options: q.options, estimate: q.estimate, breakdown: q.breakdown, lineTotal: q.lineTotal });
@@ -644,13 +692,18 @@ app.use((err, req, res, next) => {
 // ---------- housekeeping ----------
 
 function cleanOldUploads() {
-  const days = Number(settings().quoting.deleteUnorderedUploadsAfterDays);
-  if (!(days > 0)) return;
-  const cutoff = Date.now() - days * 86400000;
+  const q = settings().quoting;
+  const minutes = Number(q.unsavedUploadExpiryMinutes);
+  const days = Number(q.deleteUnorderedUploadsAfterDays);
+  const now = Date.now();
   const d = store.get();
   let changed = false;
   for (const u of Object.values(d.uploads)) {
-    if (!u.orderId && Date.parse(u.createdAt) < cutoff) {
+    if (u.orderId) continue;
+    const expired = u.keptAt
+      ? days > 0 && now - Date.parse(u.keptAt) > days * 86400000
+      : minutes > 0 && now - Date.parse(u.createdAt) > minutes * 60000;
+    if (expired) {
       fs.rm(path.join(store.UPLOAD_DIR, `${u.id}.${u.ext}`), { force: true }, () => {});
       delete d.uploads[u.id];
       changed = true;
@@ -658,7 +711,7 @@ function cleanOldUploads() {
   }
   if (changed) store.save();
 }
-setInterval(cleanOldUploads, 3600000).unref();
+setInterval(cleanOldUploads, 60000).unref();
 cleanOldUploads();
 
 if (require.main === module) {

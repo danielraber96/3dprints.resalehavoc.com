@@ -334,6 +334,16 @@ async function renderProducts() {
 
 // ======================= uploads =======================
 
+function uploadStatus(u) {
+  if (u.orderId) return '<span class="badge hot">Ordered</span>';
+  if (u.saved) return '<span class="badge">Saved quote</span>';
+  if (u.keptAt) return '<span class="badge">In a cart</span>';
+  const mins = Number(publicSettings?.quoting?.unsavedUploadExpiryMinutes) || 0;
+  if (!mins) return '<span class="muted">Quote only</span>';
+  const left = Math.max(0, Math.ceil((Date.parse(u.createdAt) + mins * 60000 - Date.now()) / 60000));
+  return `<span class="muted">Quote only · deleted in ${left} min</span>`;
+}
+
 async function renderUploads() {
   let uploads = await call('/api/admin/uploads');
   const v = $('#view');
@@ -342,7 +352,7 @@ async function renderUploads() {
       <button class="btn danger small" id="up-del-sel" disabled>Delete selected</button>
       <button class="btn secondary small" id="up-del-quotes">Delete all quote-only files</button>
     </div>
-    <p class="muted">Every model customers uploaded for a quote. Files that never became part of an order are also removed automatically after the number of days set under Settings → Quoting.</p>
+    <p class="muted">Every model customers uploaded for a quote. A file nobody added to a cart or saved is deleted automatically after the minutes set under Settings → Quoting. Files in a cart or a saved quote that never became an order are deleted after the number of days set there.</p>
     <div id="up-msg"></div>
     <div class="wrap-x"><table class="list"><thead><tr><th><input type="checkbox" id="up-all" aria-label="Select all"></th><th>File</th><th>Uploaded</th><th>Size</th><th>Dimensions (mm)</th><th>Volume</th><th>Order</th><th></th></tr></thead><tbody id="up-rows"></tbody></table></div>`;
 
@@ -360,7 +370,7 @@ async function renderUploads() {
         <td>${fmtSize(u.size)}</td>
         <td>${u.metrics.sizeMm.map((n) => n.toFixed(1)).join(' × ')}</td>
         <td>${(u.metrics.volumeMm3 / 1000).toFixed(2)} cm³</td>
-        <td>${u.orderId ? '<span class="badge hot">Ordered</span>' : '<span class="muted">Quote only</span>'}</td>
+        <td>${uploadStatus(u)}</td>
         <td style="white-space:nowrap;text-align:right">
           <a class="btn secondary small" href="/api/admin/uploads/${encodeURIComponent(u.id)}/download">Download</a>
           <button class="btn danger small" data-del="${esc(u.id)}">Delete</button>
