@@ -32,6 +32,32 @@ If you're locked out completely, run this on the computer running the site. It a
 npm run create-admin
 ```
 
+## Keep it running and up to date automatically (macOS)
+
+Run this once in the site's folder. If the site is already running with `npm start`, press Ctrl+C there first.
+
+```bash
+npm run install-service
+```
+
+After that, the site:
+
+- runs in the background, so you can close Terminal
+- starts again by itself when you log in to the Mac
+- restarts if it crashes
+- checks GitHub every 2 minutes, and when there's a new version, downloads it and restarts. If the new version fails to start, it goes back to the last working one.
+
+To see what it's doing, or to remove it:
+
+```bash
+tail -f data/logs/site.log
+```
+```bash
+npm run uninstall-service
+```
+
+The automatic updates use the GitHub login you used for `git clone`. If they stop, the log says why.
+
 ## Where things are stored
 
 Everything the site saves goes in the `data/` folder, which is not committed to git:
