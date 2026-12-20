@@ -83,10 +83,12 @@
           <div class="cart-item">
             ${i.type === 'product'
               ? (i.image ? `<img class="thumb" src="${esc(i.image)}" alt="">` : '<div class="thumb">🖨️</div>')
-              : '<div class="thumb">🧊</div>'}
+              : i.type === 'keychain' ? '<div class="thumb">🔑</div>' : '<div class="thumb">🧊</div>'}
             <div>
-              <div><strong>${esc(i.type === 'product' ? i.name : i.fileName)}</strong></div>
-              <div class="muted" style="font-size:.9rem">${i.type === 'product' ? `${esc(i.color)}${i.color ? ' · ' : ''}${money(i.unitPrice, s)} each` : `Custom print · ${describe(i)}`}</div>
+              <div><strong>${esc(i.type === 'product' ? i.name : i.type === 'keychain' ? `Keychain: "${i.text}"` : i.fileName)}</strong></div>
+              <div class="muted" style="font-size:.9rem">${i.type === 'product' ? `${esc(i.color)}${i.color ? ' · ' : ''}${money(i.unitPrice, s)} each`
+                : i.type === 'keychain' ? `${esc(i.fontName)} · ${esc(i.shapeName)} · ${esc(i.baseColor)} base, ${esc(i.textColor)} letters · ${money(i.unitPrice, s)} each`
+                : `Custom print · ${describe(i)}`}</div>
               <div style="display:flex;gap:8px;align-items:center;margin-top:6px">
                 <input class="qty" type="number" min="1" value="${i.quantity}" data-idx="${idx}" aria-label="Quantity">
                 <button class="btn secondary small" data-remove="${idx}">Remove</button>

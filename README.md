@@ -68,6 +68,21 @@ When you add a 3D model to a product (Admin → Products), the original file is 
 
 This stops people from simply downloading your files. It can't stop a determined, technical person from capturing what their own browser draws; no website can.
 
+## Custom keychains
+
+The **Keychains** page (`/keychain`) lets customers type a name or word and see
+the keychain in 3D as they type. They pick a font, a shape (Outline, Tag or Pill)
+and colors for the base and the raised letters. Everything is set under
+**Settings → Keychains**: price, letters included, the two-color fee, colors,
+fonts, shapes, sizes in mm, max characters and blocked words.
+
+Each keychain in an order has **Download 3MF** (base and letters as two parts,
+so you can give each part its own filament in the slicer) and separate **Base STL**
+and **Letters STL** downloads. Files are made when you download them, using the
+sizes in place when the order was placed. The browser preview and the server use
+the same code (`public/js/keychain-model.js`), so what the customer sees is what
+gets printed. Fonts come from Fontsource (SIL Open Font License).
+
 ## Where things are stored
 
 Everything the site saves goes in the `data/` folder, which is not committed to git:

@@ -10,7 +10,7 @@ import { ThreeMFLoader } from 'three/addons/loaders/3MFLoader.js';
 const UNIT_SCALE = { mm: 1, cm: 10, in: 25.4 };
 
 // Turns a color name like "Dark Blue" into something three.js can use.
-function colorFromName(name) {
+export function colorFromName(name) {
   const n = String(name || '').toLowerCase().trim();
   if (/clear|transparent|translucent/.test(n)) return { hex: '#cfe8ff', transparent: true };
   if (/natural/.test(n)) return { hex: '#efe6cf' };
@@ -166,7 +166,9 @@ export class ModelViewer {
     return this.place(new THREE.Mesh(geom, this.material), 1);
   }
 
-  place(object, scale) {
+  // keepView: leave the camera where the visitor put it (used by the live
+  // keychain preview, which replaces the model on every keystroke).
+  place(object, scale, { keepView = false } = {}) {
     const wrapper = new THREE.Group();
     object.scale.setScalar(scale);
     // 3D printing files are Z-up; three.js is Y-up.
@@ -178,10 +180,13 @@ export class ModelViewer {
     const box = new THREE.Box3().setFromObject(wrapper);
     wrapper.position.set(-(box.min.x + box.max.x) / 2, -box.min.y, -(box.min.z + box.max.z) / 2);
 
-    if (this.model) this.scene.remove(this.model);
+    if (this.model) {
+      this.scene.remove(this.model);
+      this.model.traverse((o) => o.geometry?.dispose());
+    }
     this.model = wrapper;
     this.scene.add(wrapper);
-    this.fit();
+    if (!keepView) this.fit();
     return new THREE.Box3().setFromObject(wrapper).getSize(new THREE.Vector3());
   }
 

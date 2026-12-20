@@ -88,6 +88,17 @@
         </div></section>`);
       }
 
+      // custom keychains
+      if (h.showKeychains && s.keychains?.enabled && s.keychainOptions?.fonts.length) {
+        sections.push(`<section class="section" style="padding-top:0"><div class="wrap"><div class="card kc-band">
+          <div style="display:flex;gap:20px;align-items:center">
+            <div class="kc-art" aria-hidden="true">🔑</div>
+            <div><h2 style="margin:0 0 6px">${esc(h.keychainsTitle)}</h2><p class="muted" style="margin:0;font-size:1.05rem">${esc(h.keychainsText)}</p></div>
+          </div>
+          <a class="btn big" href="/keychain">${esc(h.keychainsButtonText)}</a>
+        </div></div></section>`);
+      }
+
       // materials
       if (h.showMaterials && s.materials.length) {
         sections.push(`<section class="section tint"><div class="wrap">

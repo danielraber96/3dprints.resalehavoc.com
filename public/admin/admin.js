@@ -129,7 +129,7 @@ async function renderOrders() {
         <td><strong>${esc(o.number)}</strong></td>
         <td>${fmtDate(o.createdAt)}</td>
         <td>${esc(o.customer.name)}<div class="muted" style="font-size:.85rem">${esc(o.customer.email)}</div></td>
-        <td>${o.items.reduce((a, i) => a + i.quantity, 0)}${o.items.some((i) => i.type === 'custom') ? ' <span class="badge">custom</span>' : ''}</td>
+        <td>${o.items.reduce((a, i) => a + i.quantity, 0)}${o.items.some((i) => i.type === 'custom') ? ' <span class="badge">custom</span>' : ''}${o.items.some((i) => i.type === 'keychain') ? ' <span class="badge">keychain</span>' : ''}</td>
         <td>${fmtMoney(o.totals.total)}</td>
         <td><span class="status-pill">${esc(o.status)}</span></td>
       </tr>`).join('') : '<tr><td colspan="6" class="muted">No orders yet.</td></tr>';
@@ -181,7 +181,14 @@ async function renderOrders() {
         </div>
         <h2 style="margin-top:20px">Items</h2>
         <div class="wrap-x"><table class="list"><thead><tr><th>Item</th><th>Details</th><th>Qty</th><th>Line total</th><th></th></tr></thead><tbody>
-          ${o.items.map((i) => i.type === 'custom' ? `
+          ${o.items.map((i, n) => i.type === 'keychain' ? `
+            <tr><td><strong>Keychain: "${esc(i.text)}"</strong><div class="muted" style="font-size:.85rem">Custom keychain</div></td>
+              <td style="font-size:.88rem">${esc([i.fontName, i.shapeName, `${i.baseColor} base`, `${i.textColor} letters`].join(' · '))}
+                <div class="muted">${fmtMoney(i.unitPrice)} each</div></td>
+              <td>${i.quantity}</td><td>${fmtMoney(i.lineTotal)}</td>
+              <td style="white-space:nowrap"><a class="btn secondary small" href="/api/admin/orders/${encodeURIComponent(o.id)}/keychain/${n}?format=3mf" title="Base and letters as two parts, so each can get its own filament">Download 3MF</a>
+                <a class="btn secondary small" href="/api/admin/orders/${encodeURIComponent(o.id)}/keychain/${n}?format=base">Base STL</a>
+                <a class="btn secondary small" href="/api/admin/orders/${encodeURIComponent(o.id)}/keychain/${n}?format=letters">Letters STL</a></td></tr>` : i.type === 'custom' ? `
             <tr><td><strong>${esc(i.fileName)}</strong><div class="muted" style="font-size:.85rem">Custom print</div></td>
               <td style="font-size:.88rem">${esc([i.options.materialName, i.options.color, i.options.infillLabel, i.options.layerLabel, i.options.finishName, i.options.supports && 'supports', i.options.rush && 'RUSH'].filter(Boolean).join(' · '))}
                 <div class="muted">~${i.estimate.grams} g · ~${i.estimate.hours} h each · ${fmtMoney(i.breakdown.unitPrice)} each</div></td>
@@ -539,7 +546,7 @@ async function renderAccount() {
 // ======================= settings =======================
 
 const SECTION_TITLES = {
-  general: 'General', appearance: 'Appearance', announcement: 'Announcement bar', home: 'Home page', store: 'Shop', quoting: 'Quoting',
+  general: 'General', appearance: 'Appearance', announcement: 'Announcement bar', home: 'Home page', store: 'Shop', quoting: 'Quoting', keychains: 'Keychains',
   pricing: 'Pricing', printer: 'Printer', materials: 'Materials', infillOptions: 'Infill options', layerHeights: 'Layer heights',
   finishes: 'Finishes', shipping: 'Shipping', checkout: 'Checkout', orders: 'Orders', notifications: 'Email notifications',
   security: 'Security', seo: 'Search engines (SEO)', social: 'Social links', legal: 'Terms & policies',
@@ -556,8 +563,8 @@ function labelFor(key) {
   return out.charAt(0).toUpperCase() + out.slice(1);
 }
 
-const isLongText = (key) => key !== 'fromAddress' && /(text|message|css|description|intro|disclaimer|instructions|address|subtitle)$/i.test(key);
-const isColor = (key) => /color$/i.test(key);
+const isLongText = (key) => key !== 'fromAddress' && key !== 'placeholderText' && /(text|message|css|description|intro|disclaimer|instructions|address|subtitle)$/i.test(key);
+const isColor = (key) => /color$/i.test(key) && !/^default(Base|Text)Color$/.test(key);
 
 function getAt(obj, path) { return path.reduce((o, k) => o?.[k], obj); }
 function setAt(obj, path, value) {

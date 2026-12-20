@@ -169,6 +169,7 @@ function header(s, active) {
   const links = [];
   if (s.store.enabled) links.push(['/#shop', s.store.title, 'shop']);
   if (s.quoting.enabled) links.push(['/quote', s.quoting.title, 'quote']);
+  if (s.keychains?.enabled) links.push(['/keychain', s.keychains.title, 'keychain']);
   const logo = safeUrl(s.appearance.logoUrl);
   const initial = esc((s.general.siteName || '?').trim().charAt(0).toUpperCase());
   return `
@@ -206,6 +207,7 @@ function footer(s) {
       <ul>
         ${s.store.enabled ? `<li><a href="/#shop">${esc(s.store.title)}</a></li>` : ''}
         ${s.quoting.enabled ? `<li><a href="/quote">${esc(s.quoting.title)}</a></li>` : ''}
+        ${s.keychains?.enabled ? `<li><a href="/keychain">${esc(s.keychains.title)}</a></li>` : ''}
         <li><a href="/cart">Cart</a></li>
       </ul>
     </div>

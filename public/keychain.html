@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Custom keychain</title>
+  <link rel="stylesheet" href="/css/site.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/vendor/three/build/three.module.js",
+        "three/addons/": "/vendor/three/examples/jsm/",
+        "opentype.js": "/vendor/opentype/opentype.mjs"
+      }
+    }
+  </script>
+  <script src="/vendor/clipper/clipper.js"></script>
+</head>
+<body>
+  <main>
+    <div class="page-head">
+      <div class="eyebrow">🔑 Made just for you</div>
+      <h1 id="title"></h1>
+      <p id="intro"></p>
+    </div>
+    <div class="quote-layout">
+      <section class="kc-stage">
+        <div class="viewer kc-viewer" id="viewer">
+          <div class="loading" id="viewer-loading">Getting things ready…</div>
+          <div class="tools">
+            <button class="btn secondary small" id="v-reset">Reset view</button>
+            <button class="btn secondary small" id="v-top">Top view</button>
+            <button class="btn secondary small" id="v-rotate">Spin</button>
+          </div>
+          <div class="overlay">Drag to rotate · scroll to zoom · right-drag to pan</div>
+        </div>
+        <div class="stats" id="stats"></div>
+      </section>
+
+      <aside class="card" id="options-card">
+        <h2 style="font-size:1.35rem">Design it</h2>
+        <div class="field">
+          <label for="text">Your text</label>
+          <input id="text" class="kc-text" autocomplete="off" spellcheck="false">
+          <div class="kc-text-foot"><span id="text-msg" class="muted"></span><span id="count" class="muted"></span></div>
+        </div>
+        <div class="field"><label>Font</label><div class="chips kc-fonts" id="fonts"></div></div>
+        <div class="field"><label>Shape</label><div class="chips" id="shapes"></div></div>
+        <div class="field"><label>Base color</label><div class="swatches" id="base-colors"></div></div>
+        <div class="field"><label>Letter color</label><div class="swatches" id="text-colors"></div></div>
+        <div class="field" style="max-width:140px"><label for="qty">Quantity</label><input id="qty" type="number" min="1" value="1"></div>
+
+        <div class="price-box">
+          <div class="muted" style="font-weight:800">Your price</div>
+          <div class="total-box" id="total">—</div>
+          <div class="muted" id="per-part"></div>
+          <table class="breakdown" id="breakdown"></table>
+        </div>
+        <button class="btn block" id="add" style="margin-top:16px">Add to cart</button>
+        <p class="muted" style="font-size:.85rem" id="note"></p>
+      </aside>
+    </div>
+  </main>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { parse as parseFont } from 'opentype.js';
+    import { initPage, esc, money, addToCart, toast, swatchColor, $ } from '/js/common.js';
+    import { ModelViewer, colorFromName } from '/js/viewer.js';
+    import { keychainGeometries } from '/js/keychain-model.js';
+
+    const s = await initPage('keychain');
+    const k = s?.keychains;
+    const info = s?.keychainOptions;
+    if (s && (!k.enabled || !info.fonts.length)) {
+      $('main').innerHTML = '<div class="empty" style="margin-top:30px"><div class="big-icon">🔑</div><h2>Custom keychains are taking a short break</h2><p>Please check back soon.</p></div>';
+    } else if (s) {
+      $('#title').textContent = k.heading;
+      $('#intro').textContent = k.intro;
+      $('#note').textContent = k.note;
+      document.title = `${k.heading} · ${s.general.siteName}`;
+      const textInput = $('#text');
+      textInput.placeholder = k.placeholderText;
+      textInput.maxLength = k.maxCharacters;
+      $('#qty').max = s.store.maxQuantityPerItem || 100;
+
+      const state = {
+        font: info.fonts[0].id,
+        shape: info.shapes[0]?.id || 'tag',
+        baseColor: info.colors.includes(k.defaultBaseColor) ? k.defaultBaseColor : info.colors[0] || '',
+        textColor: info.colors.includes(k.defaultTextColor) ? k.defaultTextColor : info.colors[1] || info.colors[0] || '',
+      };
+      const dims = {
+        letterHeightMm: k.letterHeightMm, maxTextWidthMm: k.maxTextWidthMm, baseThicknessMm: k.baseThicknessMm,
+        textRaiseMm: k.textRaiseMm, borderMm: k.borderMm, holeDiameterMm: k.holeDiameterMm, ringWallMm: k.ringWallMm,
+      };
+
+      // ----- fonts: parsed for the 3D model, and loaded so the buttons show them -----
+      const fonts = {};
+      async function getFont(id) {
+        if (!fonts[id]) {
+          const f = info.fonts.find((x) => x.id === id);
+          fonts[id] = fetch(f.url).then((r) => r.arrayBuffer()).then((buf) => {
+            const face = new FontFace(`kc-${id}`, buf.slice(0));
+            face.load().then(() => document.fonts.add(face)).catch(() => {});
+            return parseFont(buf);
+          });
+        }
+        return fonts[id];
+      }
+      info.fonts.forEach((f) => getFont(f.id).catch(() => {}));
+
+      $('#fonts').innerHTML = info.fonts.map((f) =>
+        `<button type="button" data-font="${esc(f.id)}" style="font-family:'kc-${esc(f.id)}', var(--font)">${esc(f.name)}</button>`).join('');
+      const icon = (d) => `<svg class="kc-shape" viewBox="0 0 40 20" aria-hidden="true"><path d="${d}" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><circle cx="7" cy="10" r="2.4" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>`;
+      const shapeIcon = {
+        outline: icon('M7 3.5a6.5 6.5 0 0 0 0 13c3 0 4-2 6-2s3 2.5 6 2.5 3.5-3 6-3 3 3 6 3 6-3 6-6.5-3-6.5-6-6.5-3.5 3-6 3-3-3-6-3-3 2.5-6 2.5-3-3-6-3z'),
+        tag: icon('M5 2.5h30a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3v-9a3 3 0 0 1 3-3z'),
+        pill: icon('M8 2.5h24a7.5 7.5 0 0 1 0 15H8a7.5 7.5 0 0 1 0-15z'),
+      };
+      $('#shapes').innerHTML = info.shapes.map((sh) =>
+        `<button type="button" data-shape="${esc(sh.id)}">${shapeIcon[sh.id] || ''} ${esc(sh.name)}</button>`).join('');
+      const swatches = (sel, key) => {
+        $(sel).innerHTML = info.colors.map((c) =>
+          `<button type="button" data-c="${esc(c)}"><span class="sw" style="background:${esc(swatchColor(c))}"></span>${esc(c)}</button>`).join('');
+        $(sel).addEventListener('click', (e) => {
+          const b = e.target.closest('button[data-c]');
+          if (!b) return;
+          state[key] = b.dataset.c;
+          paintColors();
+          refreshButtons();
+          reprice();
+        });
+      };
+      swatches('#base-colors', 'baseColor');
+      swatches('#text-colors', 'textColor');
+
+      function refreshButtons() {
+        document.querySelectorAll('#fonts button').forEach((b) => b.classList.toggle('on', b.dataset.font === state.font));
+        document.querySelectorAll('#shapes button').forEach((b) => b.classList.toggle('on', b.dataset.shape === state.shape));
+        document.querySelectorAll('#base-colors button').forEach((b) => b.classList.toggle('on', b.dataset.c === state.baseColor));
+        document.querySelectorAll('#text-colors button').forEach((b) => b.classList.toggle('on', b.dataset.c === state.textColor));
+      }
+      $('#fonts').addEventListener('click', (e) => {
+        const b = e.target.closest('button[data-font]');
+        if (!b) return;
+        state.font = b.dataset.font;
+        refreshButtons();
+        rebuild();
+      });
+      $('#shapes').addEventListener('click', (e) => {
+        const b = e.target.closest('button[data-shape]');
+        if (!b) return;
+        state.shape = b.dataset.shape;
+        refreshButtons();
+        rebuild();
+      });
+      refreshButtons();
+
+      // ----- 3D preview -----
+      const viewer = new ModelViewer($('#viewer'), { buildVolume: [120, 120, 60], background: s.appearance.surfaceColor });
+      const material = (name) => {
+        const c = colorFromName(name);
+        return new THREE.MeshStandardMaterial({
+          color: c.hex, roughness: c.metal ? 0.35 : 0.5, metalness: c.metal ? 0.6 : 0.05,
+          transparent: Boolean(c.transparent), opacity: c.transparent ? 0.7 : 1,
+        });
+      };
+      const baseMat = material(state.baseColor);
+      const textMat = material(state.textColor);
+      function paintColors() {
+        for (const [mat, name] of [[baseMat, state.baseColor], [textMat, state.textColor]]) {
+          const fresh = material(name);
+          mat.copy(fresh);
+          mat.needsUpdate = true;
+          fresh.dispose();
+        }
+      }
+
+      const cleanText = (t) => t.normalize('NFC').replace(/\s+/g, ' ');
+      let firstBuild = true;
+      let building = 0;
+      let lastFont = state.font;
+      let lastShape = state.shape;
+      let valid = false;
+      let size = null;
+
+      async function rebuild() {
+        const ticket = ++building;
+        const typed = cleanText(textInput.value);
+        const text = typed.trim() || k.placeholderText || 'Hello';
+        let font;
+        try {
+          font = await getFont(state.font);
+        } catch {
+          $('#viewer-loading').textContent = 'Could not load the font. Please refresh the page.';
+          return;
+        }
+        if (ticket !== building) return;
+        const missing = [...new Set([...text].filter((ch) => ch !== ' ' && font.charToGlyphIndex(ch) <= 0))];
+        const printable = [...text].filter((ch) => !missing.includes(ch)).join('').trim();
+        const count = [...typed.trim()].length;
+        $('#count').textContent = `${count}/${k.maxCharacters}`;
+        if (missing.length) {
+          $('#text-msg').innerHTML = `<span style="color:var(--danger, #c0392b)">This font can't print: ${esc(missing.join(' '))}</span>`;
+        } else if (!typed.trim()) {
+          $('#text-msg').textContent = 'Type your text to see it in 3D.';
+        } else {
+          $('#text-msg').textContent = '';
+        }
+        valid = Boolean(typed.trim()) && !missing.length;
+
+        const g = printable ? keychainGeometries({ font, text: printable, shape: state.shape, dims, ClipperLib: window.ClipperLib }) : null;
+        if (g) {
+          const group = new THREE.Group();
+          group.add(new THREE.Mesh(g.base, baseMat), new THREE.Mesh(g.letters, textMat));
+          group.traverse((o) => { if (o.isMesh) o.geometry.computeVertexNormals(); });
+          // Keep the camera still while typing; reset it when the font or
+          // shape changes, or on the first build.
+          const keepView = !firstBuild && lastFont === state.font && lastShape === state.shape;
+          viewer.place(group, 1, { keepView: true });
+          if (!keepView) frame();
+          size = g.size;
+          const stat = (key, v) => `<div class="stat"><div class="k">${key}</div><div class="v">${v}</div></div>`;
+          $('#stats').innerHTML = stat('Size', `${g.size[0].toFixed(0)} × ${g.size[1].toFixed(0)} mm`)
+            + stat('Thickness', `${g.size[2].toFixed(1)} mm`)
+            + stat('Font', esc(info.fonts.find((f) => f.id === state.font).name));
+        }
+        firstBuild = false;
+        lastFont = state.font;
+        lastShape = state.shape;
+        $('#viewer-loading').classList.add('hidden');
+        reprice();
+      }
+
+      let pending = false;
+      textInput.addEventListener('input', () => {
+        if (pending) return;
+        pending = true;
+        requestAnimationFrame(() => { pending = false; rebuild(); });
+      });
+
+      // Looks at the keychain from the front and above, so the text reads
+      // left to right, and zooms until it fills most of the view.
+      function frame(top = false) {
+        if (!viewer.model) return;
+        const box = new THREE.Box3().setFromObject(viewer.model);
+        const size = box.getSize(new THREE.Vector3());
+        const center = box.getCenter(new THREE.Vector3());
+        const cam = viewer.camera;
+        const vfov = THREE.MathUtils.degToRad(cam.fov);
+        const hfov = 2 * Math.atan(Math.tan(vfov / 2) * cam.aspect);
+        const fitW = (Math.max(size.x, 20) / 2) / Math.tan(hfov / 2);
+        const fitH = (Math.max(size.z, 10) / 2) / Math.tan(vfov / 2);
+        const dist = Math.max(fitW, fitH) * 1.5;
+        const dir = top ? new THREE.Vector3(0, 1, 0.0001) : new THREE.Vector3(0, 1.5, 1).normalize();
+        cam.position.copy(center).addScaledVector(dir, dist);
+        cam.near = dist / 100;
+        cam.far = dist * 100;
+        cam.updateProjectionMatrix();
+        viewer.controls.target.copy(center);
+        viewer.controls.update();
+      }
+      $('#v-reset').addEventListener('click', () => frame());
+      $('#v-top').addEventListener('click', () => frame(true));
+      let spinning = false;
+      $('#v-rotate').addEventListener('click', (e) => {
+        spinning = !spinning;
+        viewer.setAutoRotate(spinning);
+        e.currentTarget.classList.toggle('on', spinning);
+      });
+
+      // ----- price (the server checks it again in the cart) -----
+      function unitPrice() {
+        const letters = cleanText(textInput.value).replace(/ /g, '').length;
+        const extra = Math.max(0, letters - Math.max(0, k.includedCharacters)) * Math.max(0, k.pricePerExtraCharacter);
+        const twoColor = state.textColor !== state.baseColor ? Math.max(0, k.twoColorFee) : 0;
+        return { base: Math.max(0, k.basePrice), extra, twoColor, letters };
+      }
+      function reprice() {
+        const p = unitPrice();
+        const unit = p.base + p.extra + p.twoColor;
+        const qty = Math.max(1, Math.floor(Number($('#qty').value) || 1));
+        $('#total').textContent = money(unit * qty, s);
+        $('#per-part').textContent = qty > 1 ? `${money(unit, s)} each` : '';
+        const rows = [[`Keychain (up to ${k.includedCharacters} letters)`, p.base]];
+        if (p.extra) rows.push([`${p.letters - k.includedCharacters} extra letter${p.letters - k.includedCharacters === 1 ? '' : 's'}`, p.extra]);
+        if (p.twoColor) rows.push(['Two colors', p.twoColor]);
+        $('#breakdown').innerHTML = rows.map(([l, v]) => `<tr><td>${esc(l)}</td><td>${money(v, s)}</td></tr>`).join('');
+        $('#add').disabled = !valid;
+      }
+      $('#qty').addEventListener('input', reprice);
+
+      $('#add').addEventListener('click', () => {
+        const text = cleanText(textInput.value).trim();
+        if (!valid || !text) { textInput.focus(); return; }
+        addToCart({
+          type: 'keychain', text, font: state.font, shape: state.shape,
+          baseColor: state.baseColor, textColor: state.textColor,
+          quantity: Math.max(1, Math.floor(Number($('#qty').value) || 1)),
+        });
+        toast(`Added "${text}" keychain to your cart`);
+        $('#add').textContent = 'Added! Add another?';
+        setTimeout(() => { $('#add').textContent = 'Add to cart'; }, 2500);
+      });
+
+      paintColors();
+      rebuild();
+      textInput.focus();
+    }
+  </script>
+</body>
+</html>

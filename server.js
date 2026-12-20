@@ -15,6 +15,7 @@ const { sanitizeSettings, validateSettings } = require('./lib/sanitize');
 const { DEFAULT_SETTINGS, ROW_TEMPLATES, HELP } = require('./lib/defaults');
 const mailer = require('./lib/mailer');
 const preview = require('./lib/preview');
+const keychain = require('./lib/keychain');
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -103,6 +104,8 @@ function publicSettings() {
   s.finishes = s.finishes.filter((f) => f.enabled);
   s.shippingOptions = shippingOptions(settings());
   delete s.shipping.options;
+  s.keychainOptions = keychain.publicInfo(s.keychains);
+  delete s.keychains.blockedWords;
   return s;
 }
 
@@ -300,6 +303,20 @@ function priceItems(items) {
       const colors = String(p.colors || '').split(',').map((c) => c.trim()).filter(Boolean);
       const color = colors.includes(raw.color) ? raw.color : colors[0] || '';
       priced.push({ type: 'product', productId: p.id, name: p.name, image: p.images?.[0] || '', color, quantity, unitPrice: money(p.price), lineTotal: money(p.price * quantity) });
+    } else if (raw.type === 'keychain') {
+      if (!s.keychains.enabled) { problems.push('Custom keychains are not available right now.'); continue; }
+      let design;
+      try {
+        design = keychain.cleanDesign(s.keychains, raw);
+      } catch (e) {
+        if (!(e instanceof keychain.DesignError)) throw e;
+        problems.push(`Keychain "${String(raw.text || '').slice(0, 40)}": ${e.message}`);
+        continue;
+      }
+      const max = Number(s.store.maxQuantityPerItem) || 1;
+      const quantity = Math.min(Math.max(Math.floor(Number(raw.quantity) || 1), 1), max);
+      const unit = money(keychain.unitPrice(s.keychains, design));
+      priced.push({ type: 'keychain', ...design, quantity, unitPrice: unit, lineTotal: money(unit * quantity) });
     }
   }
   return { priced, problems };
@@ -345,7 +362,7 @@ app.post(
       createdAt: new Date().toISOString(),
       status: s.orders.defaultStatus,
       customer,
-      items: priced,
+      items: priced.map((i) => (i.type === 'keychain' ? { ...i, dims: keychain.dimsFrom(s.keychains) } : i)),
       totals,
       notes: s.store.allowOrderNotes ? String(req.body.notes || '').slice(0, 4000) : '',
       adminNotes: '',
@@ -735,6 +752,25 @@ app.put('/api/admin/orders/:id', (req, res) => {
   res.json(o);
 });
 
+// Print file for a keychain in an order: 3MF with two parts (default), or STL
+// of everything, the base or the letters.
+app.get(
+  '/api/admin/orders/:id/keychain/:n',
+  wrap(async (req, res) => {
+    const o = store.get().orders.find((x) => x.id === req.params.id);
+    const item = o?.items[Number(req.params.n)];
+    if (!item || item.type !== 'keychain') return res.status(404).json({ error: 'Keychain not found.' });
+    const format = ['3mf', 'stl', 'base', 'letters'].includes(req.query.format) ? req.query.format : '3mf';
+    // Use the sizes saved with the order, so later settings changes don't
+    // change what the customer bought.
+    const k = { ...settings().keychains, ...(item.dims || {}) };
+    const buf = format === '3mf' ? await keychain.make3mf(k, item) : await keychain.makeStl(k, item, format === 'stl' ? 'all' : format);
+    const name = keychain.fileName(item, format === '3mf' ? '3mf' : format === 'stl' ? 'stl' : `${format}.stl`);
+    res.set('Content-Disposition', `attachment; filename="${name}"`);
+    res.type(format === '3mf' ? 'application/vnd.ms-package.3dmanufacturing-3dmodel+xml' : 'model/stl').send(buf);
+  })
+);
+
 app.delete('/api/admin/orders/:id', (req, res) => {
   const d = store.get();
   d.orders = d.orders.filter((o) => o.id !== req.params.id);
@@ -772,6 +808,14 @@ app.get('/api/admin/uploads/:id/download', (req, res) => {
 
 app.use('/vendor/three', express.static(path.join(__dirname, 'node_modules', 'three'), { maxAge: '7d' }));
 app.use('/vendor/nunito', express.static(path.join(__dirname, 'node_modules', '@fontsource-variable', 'nunito'), { maxAge: '30d' }));
+app.use('/vendor/opentype', express.static(path.join(__dirname, 'node_modules', 'opentype.js', 'dist'), { maxAge: '7d' }));
+app.use('/vendor/clipper', express.static(path.join(__dirname, 'node_modules', 'clipper-lib'), { maxAge: '7d' }));
+app.get('/vendor/keychain-fonts/:file', (req, res) => {
+  const id = req.params.file.replace(/\.woff$/, '');
+  if (!Object.hasOwn(keychain.FONTS, id)) return res.status(404).end();
+  res.set('Cache-Control', 'public, max-age=2592000');
+  res.type('font/woff').sendFile(keychain.fontPath(id));
+});
 app.use('/media', express.static(store.MEDIA_DIR, { maxAge: '7d' }));
 app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'] }));
 
