@@ -362,7 +362,7 @@ app.post(
       createdAt: new Date().toISOString(),
       status: s.orders.defaultStatus,
       customer,
-      items: priced.map((i) => (i.type === 'keychain' ? { ...i, dims: keychain.dimsFrom(s.keychains) } : i)),
+      items: priced.map((i) => (i.type === 'keychain' ? { ...i, dims: keychain.dimsFrom(s.keychains, i) } : i)),
       totals,
       notes: s.store.allowOrderNotes ? String(req.body.notes || '').slice(0, 4000) : '',
       adminNotes: '',
@@ -761,9 +761,9 @@ app.get(
     const item = o?.items[Number(req.params.n)];
     if (!item || item.type !== 'keychain') return res.status(404).json({ error: 'Keychain not found.' });
     const format = ['3mf', 'stl', 'base', 'letters'].includes(req.query.format) ? req.query.format : '3mf';
-    // Use the sizes saved with the order, so later settings changes don't
-    // change what the customer bought.
-    const k = { ...settings().keychains, ...(item.dims || {}) };
+    // The item carries the sizes saved with the order (item.dims), so later
+    // settings changes don't change what the customer bought.
+    const k = settings().keychains;
     const buf = format === '3mf' ? await keychain.make3mf(k, item) : await keychain.makeStl(k, item, format === 'stl' ? 'all' : format);
     const name = keychain.fileName(item, format === '3mf' ? '3mf' : format === 'stl' ? 'stl' : `${format}.stl`);
     res.set('Content-Disposition', `attachment; filename="${name}"`);

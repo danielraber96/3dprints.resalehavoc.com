@@ -183,7 +183,7 @@ async function renderOrders() {
         <div class="wrap-x"><table class="list"><thead><tr><th>Item</th><th>Details</th><th>Qty</th><th>Line total</th><th></th></tr></thead><tbody>
           ${o.items.map((i, n) => i.type === 'keychain' ? `
             <tr><td><strong>Keychain: "${esc(i.text)}"</strong><div class="muted" style="font-size:.85rem">Custom keychain</div></td>
-              <td style="font-size:.88rem">${esc([i.fontName, i.shapeName, `${i.baseColor} base`, `${i.textColor} letters`].join(' · '))}
+              <td style="font-size:.88rem">${esc([i.sizeName, i.fontName, i.shapeName, `${i.baseColor} base`, `${i.textColor} letters`].filter(Boolean).join(' · '))}${i.dims ? `<div class="muted">${esc(String(i.dims.letterHeightMm))} mm letters, up to ${esc(String(i.dims.maxTextWidthMm))} mm wide</div>` : ''}
                 <div class="muted">${fmtMoney(i.unitPrice)} each</div></td>
               <td>${i.quantity}</td><td>${fmtMoney(i.lineTotal)}</td>
               <td style="white-space:nowrap"><a class="btn secondary small" href="/api/admin/orders/${encodeURIComponent(o.id)}/keychain/${n}?format=3mf" title="Base and letters as two parts, so each can get its own filament">Download 3MF</a>
@@ -622,7 +622,7 @@ async function renderSettings() {
     const cell = (rowPath, key, val) => {
       const dp = esc(JSON.stringify([...rowPath, key]));
       if (typeof template[key] === 'boolean') return `<input type="checkbox" data-path="${dp}" ${val ? 'checked' : ''}>`;
-      if (typeof template[key] === 'number') return `<input type="number" step="any" data-path="${dp}" value="${val}" style="width:100px">`;
+      if (typeof template[key] === 'number') return `<input type="number" step="any" data-path="${dp}" value="${val}" style="width:84px">`;
       if (/description|colors|text|answer|question/i.test(key)) return `<textarea rows="2" data-path="${dp}">${esc(val)}</textarea>`;
       if (key === 'icon') return `<input data-path="${dp}" value="${esc(val)}" style="width:64px;text-align:center;font-size:1.2rem">`;
       return `<input data-path="${dp}" value="${esc(val)}" style="${key === 'id' ? 'width:110px' : ''}">`;

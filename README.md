@@ -72,9 +72,13 @@ This stops people from simply downloading your files. It can't stop a determined
 
 The **Keychains** page (`/keychain`) lets customers type a name or word and see
 the keychain in 3D as they type. They pick a font, a shape (Outline, Tag or Pill)
-and colors for the base and the raised letters. Everything is set under
+and colors for the base and the raised letters, plus a size: one of your preset
+sizes (Small, Medium, Large to start), or their own letter height if custom sizes
+are allowed. Everything is set under
 **Settings → Keychains**: price, letters included, the two-color fee, colors,
-fonts, shapes, sizes in mm, max characters and blocked words.
+fonts, shapes, the size presets (letter height, max width, extra price, which is
+the default), custom size limits and price per extra mm, thickness and border,
+max characters and blocked words.
 
 Each keychain in an order has **Download 3MF** (base and letters as two parts,
 so you can give each part its own filament in the slicer) and separate **Base STL**

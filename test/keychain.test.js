@@ -44,7 +44,36 @@ test('makes print files that read back as solid parts', async () => {
     const letters = analyze(await keychain.makeStl(k, d, 'letters'), 'stl', 'mm').volumeMm3;
     assert.ok(Math.abs(base + letters - stl.volumeMm3) / stl.volumeMm3 < 0.001, `${shape} parts ${base} + ${letters} vs ${stl.volumeMm3}`);
     const [x, y, z] = mf.sizeMm;
-    assert.ok(x <= k.maxTextWidthMm + 40 && y < 30, `${shape} size ${mf.sizeMm}`);
+    assert.ok(x <= d.maxTextWidthMm + 40 && y < 30, `${shape} size ${mf.sizeMm}`);
     assert.ok(Math.abs(z - (k.baseThicknessMm + k.textRaiseMm)) < 0.01, `${shape} height ${z}`);
   }
+});
+
+test('sizes: presets, custom heights and their prices', async () => {
+  const pick = (raw) => keychain.cleanDesign(k, { text: 'Sam', baseColor: 'Black', textColor: 'Black', ...raw });
+  const medium = pick({});
+  assert.strictEqual(medium.size, 'medium');
+  const large = pick({ size: 'large' });
+  assert.strictEqual(large.letterHeightMm, 14);
+  assert.strictEqual(keychain.unitPrice(k, large), k.basePrice + 2);
+  assert.strictEqual(pick({ size: 'nope' }).size, 'medium');
+
+  const custom = pick({ size: 'custom', letterHeightMm: 20.2 });
+  assert.strictEqual(custom.letterHeightMm, 20);
+  assert.strictEqual(custom.maxTextWidthMm, 160); // same proportion as medium (80 / 10)
+  assert.ok(Math.abs(keychain.unitPrice(k, custom) - (k.basePrice + 10 * k.customPricePerExtraMm)) < 1e-9);
+  assert.throws(() => pick({ size: 'custom', letterHeightMm: 99 }), keychain.DesignError);
+  assert.throws(() => pick({ size: 'custom', letterHeightMm: 'big' }), keychain.DesignError);
+  // With custom sizes turned off, a custom request gets the default size.
+  assert.strictEqual(keychain.cleanDesign({ ...k, allowCustomSize: false }, { text: 'Sam', size: 'custom', letterHeightMm: 12 }).size, 'medium');
+
+  // Bigger letters give a bigger keychain.
+  const sizeOf = async (d) => analyze(await keychain.makeStl(k, d), 'stl', 'mm').sizeMm;
+  const [sy, ly] = [(await sizeOf(pick({ size: 'small' })))[1], (await sizeOf(large))[1]];
+  assert.ok(ly > sy * 1.3, `small ${sy} vs large ${ly}`);
+
+  // Sizes saved with an order win over later settings changes.
+  const saved = { ...large, dims: keychain.dimsFrom(k, large) };
+  const changed = { ...k, sizes: k.sizes.map((z) => (z.id === 'large' ? { ...z, letterHeightMm: 30 } : z)) };
+  assert.deepStrictEqual(await sizeOf(saved), (await analyze(await keychain.makeStl(changed, saved), 'stl', 'mm')).sizeMm);
 });

@@ -279,6 +279,16 @@ input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; accent-
 .kc-text-foot { display: flex; justify-content: space-between; gap: 10px; font-size: .85rem; margin-top: 5px; min-height: 1.2em; }
 .kc-shape { width: 30px; height: 15px; vertical-align: -3px; margin-right: 2px; }
 #shapes button { display: inline-flex; align-items: center; gap: 6px; }
+.kc-sizes button { display: inline-flex; flex-direction: column; align-items: flex-start; line-height: 1.2; padding: 7px 16px; }
+.kc-sizes button small { font-size: .78rem; font-weight: 700; }
+.kc-sizes button span small { color: var(--accent); margin-left: 2px; }
+.kc-sizes button.on small, .kc-sizes button.on span small { color: inherit; opacity: .85; }
+.kc-custom { margin-top: 12px; padding: 12px 14px; border-radius: var(--r-sm, 12px); background: var(--soft, var(--bg)); border: 1px solid var(--border); }
+.kc-custom label { margin-top: 0; }
+.kc-custom-row { display: flex; gap: 12px; align-items: center; }
+.kc-custom-row input[type=range] { flex: 1; accent-color: var(--primary); }
+.kc-mm { display: flex; align-items: center; gap: 6px; font-weight: 700; }
+.kc-mm input { width: 84px; }
 .kc-fonts button { font-size: 1.08rem; font-weight: 400; padding: 6px 16px; }
 .kc-band { display: grid; grid-template-columns: 1fr auto; gap: 24px; align-items: center; }
 .kc-band .kc-art { font-size: 3.4rem; line-height: 1; }

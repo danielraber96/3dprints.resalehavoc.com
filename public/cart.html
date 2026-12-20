@@ -87,7 +87,7 @@
             <div>
               <div><strong>${esc(i.type === 'product' ? i.name : i.type === 'keychain' ? `Keychain: "${i.text}"` : i.fileName)}</strong></div>
               <div class="muted" style="font-size:.9rem">${i.type === 'product' ? `${esc(i.color)}${i.color ? ' · ' : ''}${money(i.unitPrice, s)} each`
-                : i.type === 'keychain' ? `${esc(i.fontName)} · ${esc(i.shapeName)} · ${esc(i.baseColor)} base, ${esc(i.textColor)} letters · ${money(i.unitPrice, s)} each`
+                : i.type === 'keychain' ? `${esc(i.sizeName || '')}${i.sizeName ? ' · ' : ''}${esc(i.fontName)} · ${esc(i.shapeName)} · ${esc(i.baseColor)} base, ${esc(i.textColor)} letters · ${money(i.unitPrice, s)} each`
                 : `Custom print · ${describe(i)}`}</div>
               <div style="display:flex;gap:8px;align-items:center;margin-top:6px">
                 <input class="qty" type="number" min="1" value="${i.quantity}" data-idx="${idx}" aria-label="Quantity">

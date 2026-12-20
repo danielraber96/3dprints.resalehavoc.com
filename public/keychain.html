@@ -46,6 +46,18 @@
         </div>
         <div class="field"><label>Font</label><div class="chips kc-fonts" id="fonts"></div></div>
         <div class="field"><label>Shape</label><div class="chips" id="shapes"></div></div>
+        <div class="field" id="size-field">
+          <label>Size</label>
+          <div class="chips kc-sizes" id="sizes"></div>
+          <div class="kc-custom hidden" id="custom-size">
+            <label for="custom-h">Letter height</label>
+            <div class="kc-custom-row">
+              <input id="custom-range" type="range" step="0.5" aria-label="Letter height">
+              <div class="kc-mm"><input id="custom-h" type="number" step="0.5"><span>mm</span></div>
+            </div>
+            <div class="muted" id="custom-hint" style="font-size:.85rem"></div>
+          </div>
+        </div>
         <div class="field"><label>Base color</label><div class="swatches" id="base-colors"></div></div>
         <div class="field"><label>Letter color</label><div class="swatches" id="text-colors"></div></div>
         <div class="field" style="max-width:140px"><label for="qty">Quantity</label><input id="qty" type="number" min="1" value="1"></div>
@@ -89,11 +101,55 @@
         shape: info.shapes[0]?.id || 'tag',
         baseColor: info.colors.includes(k.defaultBaseColor) ? k.defaultBaseColor : info.colors[0] || '',
         textColor: info.colors.includes(k.defaultTextColor) ? k.defaultTextColor : info.colors[1] || info.colors[0] || '',
+        size: info.defaultSize,
+        customH: Math.min(Math.max(k.customIncludedLetterHeightMm, k.customMinLetterHeightMm), k.customMaxLetterHeightMm),
       };
-      const dims = {
-        letterHeightMm: k.letterHeightMm, maxTextWidthMm: k.maxTextWidthMm, baseThicknessMm: k.baseThicknessMm,
+      // The chosen size as letter height and max text width (same rules as the server).
+      function chosenSize() {
+        if (state.size === 'custom') {
+          const h = Math.round(state.customH * 2) / 2;
+          return { letterHeightMm: h, maxTextWidthMm: Math.round(h * info.widthPerLetterMm), name: `Custom (${h} mm letters)` };
+        }
+        const z = info.sizes.find((x) => x.id === state.size) || info.sizes[0];
+        return { letterHeightMm: z.letterHeightMm, maxTextWidthMm: z.maxTextWidthMm, name: `${z.name} size` };
+      }
+      const dims = () => ({
+        ...chosenSize(), baseThicknessMm: k.baseThicknessMm,
         textRaiseMm: k.textRaiseMm, borderMm: k.borderMm, holeDiameterMm: k.holeDiameterMm, ringWallMm: k.ringWallMm,
+      });
+
+      // ----- sizes -----
+      const sizeExtra = (z) => (z.extraPrice > 0 ? `<small>+${esc(money(z.extraPrice, s))}</small>` : '');
+      $('#sizes').innerHTML = info.sizes.map((z) =>
+        `<button type="button" data-size="${esc(z.id)}"><span>${esc(z.name)} ${sizeExtra(z)}</span><small class="muted">${esc(String(z.letterHeightMm))} mm letters</small></button>`).join('')
+        + (k.allowCustomSize ? `<button type="button" data-size="custom"><span>Custom</span><small class="muted">${esc(String(k.customMinLetterHeightMm))}–${esc(String(k.customMaxLetterHeightMm))} mm</small></button>` : '');
+      if (!info.sizes.length && !k.allowCustomSize) $('#size-field').classList.add('hidden');
+      for (const el of [$('#custom-range'), $('#custom-h')]) {
+        el.min = k.customMinLetterHeightMm;
+        el.max = k.customMaxLetterHeightMm;
+        el.value = state.customH;
+      }
+      $('#custom-hint').textContent = k.customPricePerExtraMm > 0
+        ? `Height of a capital letter. Includes ${k.customIncludedLetterHeightMm} mm, then ${money(k.customPricePerExtraMm, s)} for each extra mm.`
+        : 'Height of a capital letter.';
+      $('#sizes').addEventListener('click', (e) => {
+        const b = e.target.closest('button[data-size]');
+        if (!b) return;
+        state.size = b.dataset.size;
+        refreshButtons();
+        rebuild();
+      });
+      const setCustom = (v, from) => {
+        const n = Number(v);
+        if (!Number.isFinite(n)) return;
+        state.customH = Math.min(Math.max(n, k.customMinLetterHeightMm), k.customMaxLetterHeightMm);
+        if (from !== 'range') $('#custom-range').value = state.customH;
+        if (from !== 'number') $('#custom-h').value = state.customH;
+        schedule();
       };
+      $('#custom-range').addEventListener('input', (e) => setCustom(e.target.value, 'range'));
+      $('#custom-h').addEventListener('input', (e) => { if (e.target.value !== '') setCustom(e.target.value, 'number'); });
+      $('#custom-h').addEventListener('change', (e) => setCustom(e.target.value, 'change'));
 
       // ----- fonts: parsed for the 3D model, and loaded so the buttons show them -----
       const fonts = {};
@@ -138,6 +194,8 @@
       function refreshButtons() {
         document.querySelectorAll('#fonts button').forEach((b) => b.classList.toggle('on', b.dataset.font === state.font));
         document.querySelectorAll('#shapes button').forEach((b) => b.classList.toggle('on', b.dataset.shape === state.shape));
+        document.querySelectorAll('#sizes button').forEach((b) => b.classList.toggle('on', b.dataset.size === state.size));
+        $('#custom-size').classList.toggle('hidden', state.size !== 'custom');
         document.querySelectorAll('#base-colors button').forEach((b) => b.classList.toggle('on', b.dataset.c === state.baseColor));
         document.querySelectorAll('#text-colors button').forEach((b) => b.classList.toggle('on', b.dataset.c === state.textColor));
       }
@@ -210,7 +268,7 @@
         }
         valid = Boolean(typed.trim()) && !missing.length;
 
-        const g = printable ? keychainGeometries({ font, text: printable, shape: state.shape, dims, ClipperLib: window.ClipperLib }) : null;
+        const g = printable ? keychainGeometries({ font, text: printable, shape: state.shape, dims: dims(), ClipperLib: window.ClipperLib }) : null;
         if (g) {
           const group = new THREE.Group();
           group.add(new THREE.Mesh(g.base, baseMat), new THREE.Mesh(g.letters, textMat));
@@ -219,7 +277,9 @@
           // shape changes, or on the first build.
           const keepView = !firstBuild && lastFont === state.font && lastShape === state.shape;
           viewer.place(group, 1, { keepView: true });
-          if (!keepView) frame();
+          // A new size keeps the camera still so the change in size shows,
+          // unless the keychain no longer fits in view.
+          if (!keepView || viewer.camera.position.distanceTo(viewer.controls.target) < fitDistance() * 0.8) frame();
           size = g.size;
           const stat = (key, v) => `<div class="stat"><div class="k">${key}</div><div class="v">${v}</div></div>`;
           $('#stats').innerHTML = stat('Size', `${g.size[0].toFixed(0)} × ${g.size[1].toFixed(0)} mm`)
@@ -234,25 +294,29 @@
       }
 
       let pending = false;
-      textInput.addEventListener('input', () => {
+      function schedule() {
         if (pending) return;
         pending = true;
         requestAnimationFrame(() => { pending = false; rebuild(); });
-      });
+      }
+      textInput.addEventListener('input', schedule);
 
       // Looks at the keychain from the front and above, so the text reads
       // left to right, and zooms until it fills most of the view.
-      function frame(top = false) {
-        if (!viewer.model) return;
-        const box = new THREE.Box3().setFromObject(viewer.model);
-        const size = box.getSize(new THREE.Vector3());
-        const center = box.getCenter(new THREE.Vector3());
+      function fitDistance() {
+        const size = new THREE.Box3().setFromObject(viewer.model).getSize(new THREE.Vector3());
         const cam = viewer.camera;
         const vfov = THREE.MathUtils.degToRad(cam.fov);
         const hfov = 2 * Math.atan(Math.tan(vfov / 2) * cam.aspect);
         const fitW = (Math.max(size.x, 20) / 2) / Math.tan(hfov / 2);
         const fitH = (Math.max(size.z, 10) / 2) / Math.tan(vfov / 2);
-        const dist = Math.max(fitW, fitH) * 1.5;
+        return Math.max(fitW, fitH) * 1.5;
+      }
+      function frame(top = false) {
+        if (!viewer.model) return;
+        const center = new THREE.Box3().setFromObject(viewer.model).getCenter(new THREE.Vector3());
+        const cam = viewer.camera;
+        const dist = fitDistance();
         const dir = top ? new THREE.Vector3(0, 1, 0.0001) : new THREE.Vector3(0, 1.5, 1).normalize();
         cam.position.copy(center).addScaledVector(dir, dist);
         cam.near = dist / 100;
@@ -275,16 +339,21 @@
         const letters = cleanText(textInput.value).replace(/ /g, '').length;
         const extra = Math.max(0, letters - Math.max(0, k.includedCharacters)) * Math.max(0, k.pricePerExtraCharacter);
         const twoColor = state.textColor !== state.baseColor ? Math.max(0, k.twoColorFee) : 0;
-        return { base: Math.max(0, k.basePrice), extra, twoColor, letters };
+        const z = chosenSize();
+        const sizeCost = state.size === 'custom'
+          ? Math.max(0, z.letterHeightMm - k.customIncludedLetterHeightMm) * Math.max(0, k.customPricePerExtraMm)
+          : Math.max(0, info.sizes.find((x) => x.id === state.size)?.extraPrice || 0);
+        return { base: Math.max(0, k.basePrice), extra, twoColor, letters, sizeCost, sizeName: z.name };
       }
       function reprice() {
         const p = unitPrice();
-        const unit = p.base + p.extra + p.twoColor;
+        const unit = p.base + p.extra + p.twoColor + p.sizeCost;
         const qty = Math.max(1, Math.floor(Number($('#qty').value) || 1));
         $('#total').textContent = money(unit * qty, s);
         $('#per-part').textContent = qty > 1 ? `${money(unit, s)} each` : '';
         const rows = [[`Keychain (up to ${k.includedCharacters} letters)`, p.base]];
         if (p.extra) rows.push([`${p.letters - k.includedCharacters} extra letter${p.letters - k.includedCharacters === 1 ? '' : 's'}`, p.extra]);
+        if (p.sizeCost) rows.push([p.sizeName, p.sizeCost]);
         if (p.twoColor) rows.push(['Two colors', p.twoColor]);
         $('#breakdown').innerHTML = rows.map(([l, v]) => `<tr><td>${esc(l)}</td><td>${money(v, s)}</td></tr>`).join('');
         $('#add').disabled = !valid;
@@ -297,6 +366,7 @@
         addToCart({
           type: 'keychain', text, font: state.font, shape: state.shape,
           baseColor: state.baseColor, textColor: state.textColor,
+          size: state.size, letterHeightMm: chosenSize().letterHeightMm,
           quantity: Math.max(1, Math.floor(Number($('#qty').value) || 1)),
         });
         toast(`Added "${text}" keychain to your cart`);
