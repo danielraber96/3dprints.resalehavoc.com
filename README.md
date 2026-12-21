@@ -8,6 +8,7 @@ A storefront for custom 3D prints, plus instant quotes for customers' own models
 - **Instant quote:** customers upload an STL, OBJ or 3MF file. They can rotate and zoom an interactive 3D preview and get a price right away. The price is based on material, color, infill, layer height, finish, quantity, supports and rush.
 - **Cart and checkout:** store items, keychains and custom prints go in one order. The server recomputes every price, so a customer can't change one in their browser. Customers pay by card through Stripe, or choose to pay later if you allow it. Discount codes work at checkout.
 - **Order tracking:** each order has a private page (linked in the customer's emails) with its status, history, tracking number and a Pay button if it isn't paid yet. No account needed.
+- **Customer accounts:** optional; order history, saved address and faster checkout. Guest checkout still works.
 - **Gift cards, reviews and quote requests:** gift cards emailed with a code, product reviews from real customers, and "ask us for a quote" requests in an admin inbox.
 - **Emails:** a confirmation to the customer and a notice to you for each order, and an email to the customer when the status changes.
 - **Admin** (`/admin`): requires your own login. It has a sales dashboard with CSV export and backups, orders (status, tracking, payments and refunds, private notes, model downloads, invoices and packing slips), a print queue, an inbox, products, gift cards, uploaded files, admin users, and a settings page with every option: branding and colors, pricing formula, printer, materials, infill, layer heights, finishes, shipping, tax, checkout, email notifications, security, SEO, social links and policies. Settings can be backed up and restored.
@@ -156,6 +157,17 @@ How it works:
 ## Shipping by weight
 
 Each delivery option has a base price that covers up to **Included kg**, then **Price per extra kg** for every started kilo above that, and an optional **Max kg** (an envelope option can stop at 0.5 kg, for example). The parcel weight is the products' weights (set on each product), the keychains' weight and the estimated weight of custom prints, plus **Packaging grams**. The cart updates the prices as the cart changes. Options saved before this change keep their flat price until you fill in the new fields.
+
+## Customer accounts
+
+Customers can check out as guests, as before, or make an account (the **👤 Account** link, or a "Create an account" box in the cart). An account shows all their orders with links to each order's page, and keeps their name, phone and address so checkout fills itself in.
+
+- A guest's order page offers "Create an account" (password only; the email is the order's) and adds that order to it.
+- Earlier guest orders with the same email join the account only after the customer clicks the confirmation link in the welcome email, so nobody can see someone else's orders by typing their email.
+- Forgotten passwords are reset by an emailed link (works for 2 hours). Changing or resetting a password logs out other devices.
+- Customers can change their details, email and password, or delete the account (their orders stay in your records).
+- **Admin → Customers** lists accounts with order counts and amounts spent; each order shows whether it belongs to an account. Turn accounts off in Settings → Customer accounts.
+- Welcome, confirmation and reset emails need email set up (Settings → Email notifications). Without it, accounts still work, but customers can't reset a forgotten password by themselves.
 
 ## Shipping labels with Pirate Ship
 

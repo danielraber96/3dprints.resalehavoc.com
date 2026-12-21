@@ -30,6 +30,7 @@ The code side is done. These steps need your accounts, your DNS or your phone, s
 
 - [ ] Pick an email sending service (for example Fastmail, Google Workspace, Zoho, Resend, Postmark, Brevo). Put its SMTP host, port, username and password in Admin → Settings → Email notifications, set **From address** to an address on resalehavoc.com, and press **Send test email**.
 - [ ] So emails don't land in spam: the service gives you DNS records (SPF, DKIM, sometimes a return-path CNAME). Add each one in Cloudflare → resalehavoc.com → DNS → Records, exactly as given (set CNAMEs to **DNS only**, grey cloud). Add a DMARC record too if you don't have one: type TXT, name `_dmarc`, content `v=DMARC1; p=none; rua=mailto:you@yourdomain`. Use the service's "verify" button afterwards.
+- [ ] Email matters for customer accounts too: welcome and password-reset emails only go out once email is set up.
 - [ ] In Email notifications, choose which emails you want: new orders, low stock, quote requests, new reviews.
 
 ## 5. Shop details
@@ -42,6 +43,7 @@ The code side is done. These steps need your accounts, your DNS or your phone, s
 - [ ] Settings → Gift cards: check the amounts and the wording, or turn them off. Many US states require gift cards not to expire within 5 years, so leave **Valid months** at 0 unless you know your rules.
 - [ ] Settings → Orders → **Invoice note** (e.g. thank you, return policy, tax ID if you have one).
 - [ ] Add real photos to the galleries and real customer reviews on the home page (the sample review was removed). Product reviews will now come in through the Inbox.
+- [ ] Customer accounts are on by default (Settings → Customer accounts). Add a line to your privacy policy that customers can make an account, what it stores (name, email, phone, address, orders) and that they can delete it themselves.
 - [ ] Read Settings → Terms & policies and make them match how you actually work (returns, shipping times, privacy).
 
 ## 6. Search and stats

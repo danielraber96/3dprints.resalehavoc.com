@@ -26,6 +26,7 @@ const documents = require('./lib/documents');
 const giftcards = require('./lib/giftcards');
 const assets = require('./lib/assets');
 const address = require('./lib/address');
+const customers = require('./lib/customers');
 const QRCode = require('qrcode');
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -417,15 +418,241 @@ async function priceItems(items) {
 
 // A few per hour from one address, to keep spam down.
 const formHits = new Map();
-function rateLimit(req, max = 5) {
+function rateLimit(req, max = 5, message = 'Thanks! We already got your messages. Please try again in an hour.') {
   const now = Date.now();
   const list = (formHits.get(req.ip) || []).filter((t) => now - t < 3600000);
-  if (list.length >= max) throw new HttpError(429, 'Thanks! We already got your messages. Please try again in an hour.');
+  if (list.length >= max) throw new HttpError(429, message);
   list.push(now);
   formHits.set(req.ip, list);
 }
 const cleanText = (v, max) => String(v || '').replace(/\r/g, '').trim().slice(0, max);
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+// ---------- customer accounts ----------
+
+function signedIn(req) {
+  return customers.current(req, store.get().sessionSecret, store.get().customers);
+}
+function requireCustomer(req) {
+  if (!settings().customers.accountsEnabled) throw new HttpError(403, 'Accounts are turned off.');
+  const c = signedIn(req);
+  if (!c) throw new HttpError(401, 'Please log in again.');
+  return c;
+}
+async function newCustomer(name, email, password) {
+  return {
+    id: store.newId(10), email: String(email).trim(), name: cleanText(name, 200), phone: '', shipTo: null,
+    passwordHash: await bcrypt.hash(String(password), 10), sessionVersion: 1, verifiedAt: null, createdAt: new Date().toISOString(),
+  };
+}
+function accountView(req, c) {
+  const list = store.get().orders.filter((o) => o.customerId === c.id);
+  return {
+    customer: { name: c.name, email: c.email, phone: c.phone || '', shipTo: c.shipTo || null, verified: Boolean(c.verifiedAt), createdAt: c.createdAt },
+    orders: list.map((o) => ({
+      number: o.number, createdAt: o.createdAt, status: o.status, total: o.totals.total, payment: o.payment?.status || 'due',
+      items: o.items.reduce((a, i) => a + i.quantity, 0),
+      summary: o.items.slice(0, 3).map((i) => payments.itemTitle(i)).join(', ') + (o.items.length > 3 ? '…' : ''),
+      url: `/order?o=${encodeURIComponent(o.id)}&t=${orderToken(o.id)}`,
+    })),
+    emailReady: Boolean(mailer.ready(settings().notifications)),
+  };
+}
+// Guest orders placed with this email join the account once the email is confirmed.
+function linkGuestOrders(c) {
+  let n = 0;
+  for (const o of store.get().orders) {
+    if (!o.customerId && o.customer.email.toLowerCase() === c.email.toLowerCase()) { o.customerId = c.id; n += 1; }
+  }
+  return n;
+}
+function sendConfirmEmail(base, c) {
+  const link = `${base}/account?confirm=${customers.makeToken(store.get().sessionSecret, 'confirm', c, 72)}`;
+  return mailer.sendCustomer(settings(), {
+    to: c.email, subject: 'Confirm your email', heading: `Welcome, ${c.name.split(' ')[0] || 'there'}!`,
+    introHtml: 'Your account is ready. Confirm your email address to add any earlier orders you placed with it to your account.',
+    text: `Your account is ready. Confirm your email address to add earlier orders placed with it:\n${link}\n\nThis link works for 3 days.`,
+    button: { url: link, label: 'Confirm my email' },
+  }).catch((e) => { console.error('Email failed:', e.message); return false; });
+}
+
+app.get('/api/account', (req, res) => {
+  const on = settings().customers.accountsEnabled;
+  const c = on ? signedIn(req) : null;
+  res.set('Cache-Control', 'no-store');
+  res.json(c ? accountView(req, c) : { customer: null, enabled: on });
+});
+
+app.post('/api/account/signup', wrap(async (req, res) => {
+  assertOpen();
+  if (!settings().customers.accountsEnabled) throw new HttpError(403, 'Accounts are turned off.');
+  const name = cleanText(req.body.name, 200);
+  const email = cleanText(req.body.email, 200);
+  if (!name) throw new HttpError(400, 'Enter your name.');
+  if (!EMAIL_RE.test(email)) throw new HttpError(400, 'Enter a valid email address.');
+  const why = customers.passwordProblem(req.body.password);
+  if (why) throw new HttpError(400, why);
+  rateLimit(req, 10, 'Too many tries from here. Please wait an hour and try again.');
+  if (customers.findByEmail(store.get().customers, email)) throw new HttpError(409, 'There is already an account with this email. Log in instead, or reset your password.');
+  const c = await newCustomer(name, email, req.body.password);
+  store.get().customers.push(c);
+  store.save();
+  customers.signIn(req, res, store.get().sessionSecret, c);
+  sendConfirmEmail(baseUrl(req), c);
+  res.json(accountView(req, c));
+}));
+
+app.post('/api/account/login', wrap(async (req, res) => {
+  if (!settings().customers.accountsEnabled) throw new HttpError(403, 'Accounts are turned off.');
+  const key = `cust:${req.ip}`;
+  lockedOut(key);
+  const c = customers.findByEmail(store.get().customers, req.body.email);
+  // Compare against something even for an unknown email, so timing doesn't tell.
+  const ok = await bcrypt.compare(String(req.body.password || ''), c?.passwordHash || DUMMY_HASH);
+  if (!c || !ok) {
+    recordFailure(key);
+    throw new HttpError(401, 'That email and password don\'t match.');
+  }
+  attempts.delete(key);
+  customers.signIn(req, res, store.get().sessionSecret, c);
+  res.json(accountView(req, c));
+}));
+
+app.post('/api/account/logout', (req, res) => {
+  customers.signOut(req, res);
+  res.json({ ok: true });
+});
+
+app.put('/api/account', (req, res) => {
+  const c = requireCustomer(req);
+  const name = cleanText(req.body.name, 200);
+  if (!name) throw new HttpError(400, 'Enter your name.');
+  let shipTo = null;
+  if (req.body.shipTo && Object.entries(req.body.shipTo).some(([k, v]) => k !== 'country' && String(v || '').trim())) {
+    shipTo = address.clean(req.body.shipTo);
+    const why = address.problem(shipTo);
+    if (why) throw new HttpError(400, why);
+  }
+  c.name = name;
+  c.phone = cleanText(req.body.phone, 50);
+  c.shipTo = shipTo;
+  store.save();
+  res.json(accountView(req, c));
+});
+
+app.post('/api/account/password', wrap(async (req, res) => {
+  const c = requireCustomer(req);
+  if (!(await bcrypt.compare(String(req.body.currentPassword || ''), c.passwordHash))) throw new HttpError(400, 'Your current password is wrong.');
+  const why = customers.passwordProblem(req.body.newPassword);
+  if (why) throw new HttpError(400, why);
+  c.passwordHash = await bcrypt.hash(String(req.body.newPassword), 10);
+  c.sessionVersion += 1; // signs out other devices
+  store.save();
+  customers.signIn(req, res, store.get().sessionSecret, c);
+  res.json({ ok: true });
+}));
+
+app.post('/api/account/email', wrap(async (req, res) => {
+  const c = requireCustomer(req);
+  if (!(await bcrypt.compare(String(req.body.currentPassword || ''), c.passwordHash))) throw new HttpError(400, 'Your current password is wrong.');
+  const email = cleanText(req.body.email, 200);
+  if (!EMAIL_RE.test(email)) throw new HttpError(400, 'Enter a valid email address.');
+  const other = customers.findByEmail(store.get().customers, email);
+  if (other && other !== c) throw new HttpError(409, 'There is already an account with this email.');
+  if (email.toLowerCase() !== c.email.toLowerCase()) { c.email = email; c.verifiedAt = null; }
+  store.save();
+  sendConfirmEmail(baseUrl(req), c);
+  res.json(accountView(req, c));
+}));
+
+app.post('/api/account/confirm', (req, res) => {
+  const c = customers.readToken(store.get().sessionSecret, 'confirm', req.body.token, store.get().customers);
+  if (!c) throw new HttpError(400, 'This link has expired or was already replaced. Log in and send a new one.');
+  if (!c.verifiedAt) c.verifiedAt = new Date().toISOString();
+  const linked = linkGuestOrders(c);
+  store.save();
+  res.json({ ok: true, linked });
+});
+
+app.post('/api/account/confirm/resend', wrap(async (req, res) => {
+  const c = requireCustomer(req);
+  rateLimit(req, 5, 'Too many tries from here. Please wait an hour and try again.');
+  if (!(await sendConfirmEmail(baseUrl(req), c))) throw new HttpError(409, 'We can\'t send emails right now. Please contact us.');
+  res.json({ ok: true });
+}));
+
+app.post('/api/account/forgot', wrap(async (req, res) => {
+  if (!settings().customers.accountsEnabled) throw new HttpError(403, 'Accounts are turned off.');
+  rateLimit(req, 5, 'Too many tries from here. Please wait an hour and try again.');
+  if (!mailer.ready(settings().notifications)) throw new HttpError(409, 'We can\'t send emails right now. Please contact us to reset your password.');
+  const c = customers.findByEmail(store.get().customers, req.body.email);
+  if (c) {
+    const link = `${baseUrl(req)}/account?reset=${customers.makeToken(store.get().sessionSecret, 'reset', c, 2)}`;
+    const sent = await mailer.sendCustomer(settings(), {
+      to: c.email, subject: 'Reset your password', heading: 'Reset your password',
+      introHtml: 'Someone (hopefully you) asked to reset the password for your account. The link works for 2 hours. If it wasn\'t you, ignore this email.',
+      text: `Reset your password (the link works for 2 hours):\n${link}\n\nIf it wasn't you, ignore this email.`,
+      button: { url: link, label: 'Choose a new password' },
+    }).catch((e) => { console.error('Email failed:', e.message); return false; });
+    if (!sent) throw new HttpError(409, 'We can\'t send emails right now. Please contact us to reset your password.');
+  }
+  // The same answer either way, so this can't be used to find accounts.
+  res.json({ ok: true });
+}));
+
+app.post('/api/account/reset', wrap(async (req, res) => {
+  const c = customers.readToken(store.get().sessionSecret, 'reset', req.body.token, store.get().customers);
+  if (!c) throw new HttpError(400, 'This link has expired or was already used. Ask for a new one.');
+  const why = customers.passwordProblem(req.body.password);
+  if (why) throw new HttpError(400, why);
+  c.passwordHash = await bcrypt.hash(String(req.body.password), 10);
+  c.sessionVersion += 1;
+  // The reset link came to their inbox, so the email is theirs.
+  if (!c.verifiedAt) { c.verifiedAt = new Date().toISOString(); linkGuestOrders(c); }
+  store.save();
+  customers.signIn(req, res, store.get().sessionSecret, c);
+  res.json(accountView(req, c));
+}));
+
+// From a guest order's page: make an account with that order's details, or
+// add the order to the account you're logged in to (same email only).
+app.post('/api/account/from-order', wrap(async (req, res) => {
+  if (!settings().customers.accountsEnabled) throw new HttpError(403, 'Accounts are turned off.');
+  const d = store.get();
+  const o = d.orders.find((x) => x.id === String(req.body.o || ''));
+  if (!o || !checkToken(o.id, req.body.t)) throw new HttpError(404, 'Order not found.');
+  let c = signedIn(req);
+  if (c) {
+    if (c.email.toLowerCase() !== o.customer.email.toLowerCase()) throw new HttpError(409, `This order was placed with a different email than your account (${c.email}).`);
+  } else {
+    const why = customers.passwordProblem(req.body.password);
+    if (why) throw new HttpError(400, why);
+    if (customers.findByEmail(d.customers, o.customer.email)) throw new HttpError(409, 'There is already an account with this order\'s email. Log in to add the order to it.');
+    rateLimit(req, 10, 'Too many tries from here. Please wait an hour and try again.');
+    c = await newCustomer(o.customer.name, o.customer.email, req.body.password);
+    c.phone = o.customer.phone || '';
+    c.shipTo = o.customer.shipTo || null;
+    d.customers.push(c);
+    customers.signIn(req, res, d.sessionSecret, c);
+    sendConfirmEmail(baseUrl(req), c);
+  }
+  if (o.customerId && o.customerId !== c.id) throw new HttpError(409, 'This order belongs to another account.');
+  o.customerId = c.id;
+  store.save();
+  res.json(accountView(req, c));
+}));
+
+app.delete('/api/account', wrap(async (req, res) => {
+  const c = requireCustomer(req);
+  if (!(await bcrypt.compare(String(req.body.password || ''), c.passwordHash))) throw new HttpError(400, 'Your password is wrong.');
+  const d = store.get();
+  // Orders stay (they are your sales records), just no longer tied to an account.
+  for (const o of d.orders) if (o.customerId === c.id) delete o.customerId;
+  d.customers = d.customers.filter((x) => x !== c);
+  store.save();
+  customers.signOut(req, res);
+  res.json({ ok: true });
+}));
 
 app.post('/api/quote-requests', (req, res) => {
   assertOpen();
@@ -690,6 +917,17 @@ app.post(
     }
     if (needsAddress && s.checkout.requireShippingAddress && !customer.address) throw new HttpError(400, 'Enter a shipping address.');
 
+    // Signed in, or making an account with this order.
+    const accounts = s.customers.accountsEnabled;
+    const me = accounts ? signedIn(req) : null;
+    let newAccount = null;
+    if (accounts && !me && req.body.createAccount) {
+      const why = customers.passwordProblem(req.body.accountPassword);
+      if (why) throw new HttpError(400, why);
+      if (customers.findByEmail(store.get().customers, customer.email)) throw new HttpError(409, 'There is already an account with this email. Log in first, or untick "Create an account".');
+      newAccount = await newCustomer(customer.name, customer.email, req.body.accountPassword);
+    }
+
     const card = payments.enabled(s) && !(s.payments.allowPayLater && req.body.payMethod === 'later') && totals.total > 0;
     const d = store.get();
     d.orderCounter += 1;
@@ -699,6 +937,7 @@ app.post(
       createdAt: new Date().toISOString(),
       status: card ? s.orders.awaitingPaymentStatus : s.orders.defaultStatus,
       customer,
+      ...(me || newAccount ? { customerId: (me || newAccount).id } : {}),
       items: priced.map((i) => (i.type === 'keychain' ? { ...i, dims: keychain.dimsFrom(s.keychains, i) } : i)),
       totals,
       payment: { method: card ? 'card' : totals.total > 0 ? 'invoice' : totals.giftCard > 0 ? 'giftcard' : 'none', status: card ? 'unpaid' : totals.total > 0 ? 'due' : 'paid' },
@@ -708,6 +947,18 @@ app.post(
       history: [{ at: new Date().toISOString(), status: card ? s.orders.awaitingPaymentStatus : s.orders.defaultStatus }],
     };
     d.orders.unshift(order);
+    if (newAccount) {
+      d.customers.push(newAccount);
+      customers.signIn(req, res, store.get().sessionSecret, newAccount);
+      sendConfirmEmail(baseUrl(req), newAccount);
+    }
+    const acct = me || newAccount;
+    if (acct) {
+      // Remember the latest details for next time.
+      acct.name = customer.name;
+      if (customer.phone) acct.phone = customer.phone;
+      if (customer.shipTo) acct.shipTo = customer.shipTo;
+    }
     if (totals.giftCard > 0) giftcards.hold(giftcards.find(d, totals.giftCardCode), order, totals.giftCard);
     const low = [];
     for (const item of priced) {
@@ -767,6 +1018,7 @@ function publicOrder(o) {
     createdAt: o.createdAt,
     status: o.status,
     cancelled: o.status === s.orders.cancelledStatus,
+    linked: Boolean(o.customerId),
     history: o.history.map((h) => ({ at: h.at, status: h.status, note: h.note || '' })),
     customer: { name: o.customer.name, address: o.customer.address },
     items: o.items.map((i) => ({ title: payments.itemTitle(i), detail: payments.itemDetail(i), quantity: i.quantity, lineTotal: i.lineTotal, type: i.type, ...(i.codes?.length ? { codes: i.codes } : {}) })),
@@ -1386,6 +1638,30 @@ app.put('/api/admin/orders/:id', (req, res) => {
     emailed = Boolean(s.notifications.emailEnabled && s.notifications.emailCustomerOnStatusChange && (s.notifications.statusEmailStatuses || []).includes(o.status));
   }
   res.json({ ...adminOrder(req, o), emailed });
+});
+
+// ---------- customer accounts (admin) ----------
+
+app.get('/api/admin/customers', (req, res) => {
+  const d = store.get();
+  res.json(d.customers.map((c) => {
+    const mine = d.orders.filter((o) => o.customerId === c.id && o.status !== settings().orders.cancelledStatus);
+    return {
+      id: c.id, name: c.name, email: c.email, phone: c.phone || '', createdAt: c.createdAt, verified: Boolean(c.verifiedAt),
+      orders: mine.length, spent: money(mine.reduce((a, o) => a + (o.payment?.status === 'paid' ? o.totals.total - (o.payment.refunded || 0) : 0), 0)),
+      lastOrder: mine[0]?.createdAt || null,
+    };
+  }).reverse());
+});
+
+app.delete('/api/admin/customers/:id', (req, res) => {
+  const d = store.get();
+  const c = d.customers.find((x) => x.id === req.params.id);
+  if (!c) throw new HttpError(404, 'Customer not found.');
+  for (const o of d.orders) if (o.customerId === c.id) delete o.customerId;
+  d.customers = d.customers.filter((x) => x !== c);
+  store.save();
+  res.json({ ok: true });
 });
 
 // ---------- gift cards ----------

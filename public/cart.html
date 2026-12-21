@@ -33,18 +33,14 @@
           <div class="field"><label for="name">Name</label><input id="name" autocomplete="name" required></div>
           <div class="field"><label for="email">Email</label><input id="email" type="email" autocomplete="email" required></div>
           <div class="field"><label for="phone">Phone <span id="phone-opt">(optional)</span></label><input id="phone" type="tel" autocomplete="tel"></div>
-          <fieldset class="field addr" id="address-row">
-            <legend>Shipping address</legend>
-            <div class="field"><label for="a-line1">Street address</label><input id="a-line1" autocomplete="shipping address-line1"></div>
-            <div class="field"><label for="a-line2">Apartment, suite, etc. <span class="muted">(optional)</span></label><input id="a-line2" autocomplete="shipping address-line2"></div>
-            <div class="field"><label for="a-city">City</label><input id="a-city" autocomplete="shipping address-level2"></div>
-            <div class="addr-row">
-              <div class="field"><label for="a-state">State</label><select id="a-state" autocomplete="shipping address-level1"></select><input id="a-state-text" class="hidden" autocomplete="shipping address-level1" aria-label="State or province"></div>
-              <div class="field"><label for="a-zip" id="a-zip-label">ZIP code</label><input id="a-zip" autocomplete="shipping postal-code" inputmode="numeric"></div>
-            </div>
-            <div class="field"><label for="a-country">Country</label><input id="a-country" autocomplete="shipping country-name" value="United States"></div>
-          </fieldset>
+          <p class="acct-note hidden" id="acct-signed"></p>
+          <fieldset class="field addr" id="address-row"></fieldset>
           <div class="field" id="notes-row"><label for="notes">Notes for us (optional)</label><textarea id="notes" rows="2" placeholder="Orientation, deadlines, anything else"></textarea></div>
+          <div class="acct-box hidden" id="acct-box">
+            <label class="check"><input type="checkbox" id="acct-create"> <span>Create an account to see your orders and check out faster next time</span></label>
+            <div class="field hidden" id="acct-pass-row" style="margin:10px 0 0"><label for="acct-pass">Choose a password (8 characters or more)</label><input id="acct-pass" type="password" autocomplete="new-password"></div>
+            <p class="muted" style="font-size:.85rem;margin:8px 0 0">Already have one? <a href="/account?next=/cart">Log in</a></p>
+          </div>
           <label class="check field" id="terms-row"><input type="checkbox" id="terms"> <span>I accept the <a href="/terms" target="_blank">terms &amp; policies</a></span></label>
           <fieldset class="field pay-choice hidden" id="pay-choice">
             <legend>Payment</legend>
@@ -60,25 +56,11 @@
     </div>
   </main>
   <script type="module">
-    import { initPage, api, esc, money, getCart, setCart, imgAttrs, $ } from '/js/common.js';
+    import { initPage, api, esc, money, getCart, setCart, imgAttrs, addressFieldsHtml, wireAddress, $ } from '/js/common.js';
 
-    const US_STATES = { AL: 'Alabama', AK: 'Alaska', AZ: 'Arizona', AR: 'Arkansas', CA: 'California', CO: 'Colorado', CT: 'Connecticut', DE: 'Delaware', DC: 'District of Columbia', FL: 'Florida', GA: 'Georgia', HI: 'Hawaii', ID: 'Idaho', IL: 'Illinois', IN: 'Indiana', IA: 'Iowa', KS: 'Kansas', KY: 'Kentucky', LA: 'Louisiana', ME: 'Maine', MD: 'Maryland', MA: 'Massachusetts', MI: 'Michigan', MN: 'Minnesota', MS: 'Mississippi', MO: 'Missouri', MT: 'Montana', NE: 'Nebraska', NV: 'Nevada', NH: 'New Hampshire', NJ: 'New Jersey', NM: 'New Mexico', NY: 'New York', NC: 'North Carolina', ND: 'North Dakota', OH: 'Ohio', OK: 'Oklahoma', OR: 'Oregon', PA: 'Pennsylvania', RI: 'Rhode Island', SC: 'South Carolina', SD: 'South Dakota', TN: 'Tennessee', TX: 'Texas', UT: 'Utah', VT: 'Vermont', VA: 'Virginia', WA: 'Washington', WV: 'West Virginia', WI: 'Wisconsin', WY: 'Wyoming', PR: 'Puerto Rico', GU: 'Guam', VI: 'U.S. Virgin Islands', AS: 'American Samoa', MP: 'Northern Mariana Islands', AA: 'Armed Forces Americas', AE: 'Armed Forces Europe', AP: 'Armed Forces Pacific' };
-    $('#a-state').innerHTML = '<option value="">Choose…</option>' + Object.entries(US_STATES).map(([k, v]) => `<option value="${k}">${v}</option>`).join('');
-    const isUS = () => /^(us|usa|u\.s\.a?\.?|united states( of america)?)?$/i.test($('#a-country').value.trim());
-    function countryChanged() {
-      const us = isUS();
-      $('#a-state').classList.toggle('hidden', !us);
-      $('#a-state-text').classList.toggle('hidden', us);
-      $('label[for="a-state"]').textContent = us ? 'State' : 'State / province';
-      $('label[for="a-state"]').htmlFor = us ? 'a-state' : 'a-state-text';
-      $('#a-zip-label').textContent = us ? 'ZIP code' : 'Postal code';
-      $('#a-zip').inputMode = us ? 'numeric' : 'text';
-    }
-    $('#a-country').addEventListener('input', countryChanged);
-    const shipTo = () => ({
-      line1: $('#a-line1').value, line2: $('#a-line2').value, city: $('#a-city').value,
-      state: isUS() ? $('#a-state').value : $('#a-state-text').value, zip: $('#a-zip').value, country: $('#a-country').value,
-    });
+    $('#address-row').innerHTML = addressFieldsHtml('Shipping address');
+    const addr = wireAddress();
+    const shipTo = addr.get;
 
     const s = await initPage('cart');
     if (s) {
@@ -116,6 +98,27 @@
       }
       if (!c.enabled) {
         $('#form').innerHTML = '<p class="muted">Checkout is turned off right now. Please check back soon.</p>';
+      }
+
+      let account = null;
+      if (s.customers?.accountsEnabled && c.enabled) {
+        api('/api/account').then((r) => {
+          account = r.customer;
+          if (account) {
+            // Fill in the saved details, leaving anything already typed.
+            const fill = (id, v) => { if (v && !$(id).value) $(id).value = v; };
+            fill('#name', account.name); fill('#email', account.email); fill('#phone', account.phone);
+            if (account.shipTo && !addr.filled()) addr.set(account.shipTo);
+            $('#acct-signed').innerHTML = `👤 Logged in as <strong>${esc(account.email)}</strong>. This order will be saved to <a href="/account">your account</a>.`;
+            $('#acct-signed').classList.remove('hidden');
+          } else if (s.customers.offerAtCheckout) {
+            $('#acct-box').classList.remove('hidden');
+          }
+        }).catch(() => {});
+        $('#acct-create').addEventListener('change', (e) => {
+          $('#acct-pass-row').classList.toggle('hidden', !e.target.checked);
+          if (e.target.checked) $('#acct-pass').focus();
+        });
       }
 
       const shippingSel = c.enabled ? $('#shipping') : null;
@@ -245,6 +248,8 @@
               discountCode,
               giftCardCode,
               payMethod: payMethod(),
+              createAccount: !account && $('#acct-create').checked,
+              accountPassword: !account && $('#acct-create').checked ? $('#acct-pass').value : '',
             },
           });
           setCart([]);
@@ -262,7 +267,7 @@
               <p class="price" style="font-size:1.4rem">Total: ${money(res.totals.total, s)}</p>
               <p class="muted">${esc(res.paymentInstructions)}</p>
               <p style="margin-top:20px;display:flex;gap:10px;justify-content:center;flex-wrap:wrap"><a class="btn" href="${esc(res.orderUrl)}">Track your order</a><a class="btn secondary" href="/">Back to the home page</a></p>
-              <p class="muted" style="font-size:.9rem">We also emailed you this link.</p>
+              <p class="muted" style="font-size:.9rem">We also emailed you this link.${account || $('#acct-create')?.checked ? ' You can also find this order under <a href="/account">Account</a>.' : ''}</p>
             </div>`;
         } catch (err) {
           $('#form-error').innerHTML = `<div class="notice error">${esc(err.message)}</div>`;

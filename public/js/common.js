@@ -208,6 +208,7 @@ function header(s, active) {
       <button class="nav-toggle" id="nav-toggle" aria-expanded="false" aria-controls="site-nav">Menu</button>
       <nav class="site-nav" id="site-nav">
         ${items.join('')}
+        ${s.customers?.accountsEnabled ? `<a href="/account" class="${active === 'account' ? 'active' : ''}"><span aria-hidden="true">👤</span> Account</a>` : ''}
         <a href="/cart" class="cart-link ${active === 'cart' ? 'active' : ''}">🛒 Cart <span id="cart-count" class="cart-count hidden">0</span></a>
       </nav>
     </div></header>`;
@@ -317,4 +318,50 @@ export async function initPage(active) {
     return null;
   }
   return s;
+}
+
+// ---------- shipping address in parts (cart and account page) ----------
+
+const US_STATES = { AL: 'Alabama', AK: 'Alaska', AZ: 'Arizona', AR: 'Arkansas', CA: 'California', CO: 'Colorado', CT: 'Connecticut', DE: 'Delaware', DC: 'District of Columbia', FL: 'Florida', GA: 'Georgia', HI: 'Hawaii', ID: 'Idaho', IL: 'Illinois', IN: 'Indiana', IA: 'Iowa', KS: 'Kansas', KY: 'Kentucky', LA: 'Louisiana', ME: 'Maine', MD: 'Maryland', MA: 'Massachusetts', MI: 'Michigan', MN: 'Minnesota', MS: 'Mississippi', MO: 'Missouri', MT: 'Montana', NE: 'Nebraska', NV: 'Nevada', NH: 'New Hampshire', NJ: 'New Jersey', NM: 'New Mexico', NY: 'New York', NC: 'North Carolina', ND: 'North Dakota', OH: 'Ohio', OK: 'Oklahoma', OR: 'Oregon', PA: 'Pennsylvania', RI: 'Rhode Island', SC: 'South Carolina', SD: 'South Dakota', TN: 'Tennessee', TX: 'Texas', UT: 'Utah', VT: 'Vermont', VA: 'Virginia', WA: 'Washington', WV: 'West Virginia', WI: 'Wisconsin', WY: 'Wyoming', PR: 'Puerto Rico', GU: 'Guam', VI: 'U.S. Virgin Islands', AS: 'American Samoa', MP: 'Northern Mariana Islands', AA: 'Armed Forces Americas', AE: 'Armed Forces Europe', AP: 'Armed Forces Pacific' };
+
+export function addressFieldsHtml(legend) {
+  return `<legend>${esc(legend)}</legend>
+  <div class="field"><label for="a-line1">Street address</label><input id="a-line1" autocomplete="shipping address-line1"></div>
+  <div class="field"><label for="a-line2">Apartment, suite, etc. <span class="muted">(optional)</span></label><input id="a-line2" autocomplete="shipping address-line2"></div>
+  <div class="field"><label for="a-city">City</label><input id="a-city" autocomplete="shipping address-level2"></div>
+  <div class="addr-row">
+    <div class="field"><label for="a-state">State</label><select id="a-state" autocomplete="shipping address-level1"></select><input id="a-state-text" class="hidden" autocomplete="shipping address-level1" aria-label="State or province"></div>
+    <div class="field"><label for="a-zip" id="a-zip-label">ZIP code</label><input id="a-zip" autocomplete="shipping postal-code" inputmode="numeric"></div>
+  </div>
+  <div class="field"><label for="a-country">Country</label><input id="a-country" autocomplete="shipping country-name" value="United States"></div>`;
+}
+
+// Wires the fields from addressFieldsHtml(): { get(), set(parts) }.
+export function wireAddress() {
+  $('#a-state').innerHTML = '<option value="">Choose…</option>' + Object.entries(US_STATES).map(([k, v]) => `<option value="${k}">${v}</option>`).join('');
+  const isUS = () => /^(us|usa|u\.s\.a?\.?|united states( of america)?)?$/i.test($('#a-country').value.trim());
+  function countryChanged() {
+    const us = isUS();
+    $('#a-state').classList.toggle('hidden', !us);
+    $('#a-state-text').classList.toggle('hidden', us);
+    $('label[for="a-state"], label[for="a-state-text"]').textContent = us ? 'State' : 'State / province';
+    $('label[for="a-state"], label[for="a-state-text"]').htmlFor = us ? 'a-state' : 'a-state-text';
+    $('#a-zip-label').textContent = us ? 'ZIP code' : 'Postal code';
+    $('#a-zip').inputMode = us ? 'numeric' : 'text';
+  }
+  $('#a-country').addEventListener('input', countryChanged);
+  return {
+    get: () => ({
+      line1: $('#a-line1').value, line2: $('#a-line2').value, city: $('#a-city').value,
+      state: isUS() ? $('#a-state').value : $('#a-state-text').value, zip: $('#a-zip').value, country: $('#a-country').value,
+    }),
+    set(p) {
+      if (!p) return;
+      $('#a-line1').value = p.line1 || ''; $('#a-line2').value = p.line2 || ''; $('#a-city').value = p.city || '';
+      $('#a-zip').value = p.zip || ''; $('#a-country').value = p.country || 'United States';
+      countryChanged();
+      if (isUS()) $('#a-state').value = p.state || ''; else $('#a-state-text').value = p.state || '';
+    },
+    filled: () => Boolean($('#a-line1').value || $('#a-city').value || $('#a-zip').value),
+  };
 }

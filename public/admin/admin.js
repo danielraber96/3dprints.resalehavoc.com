@@ -119,7 +119,7 @@ $('#logout').addEventListener('click', async () => {
 
 // ======================= tabs =======================
 
-const TABS = { dashboard: renderDashboard, orders: renderOrders, queue: renderQueue, inbox: renderInbox, products: renderProducts, giftcards: renderGiftCards, uploads: renderUploads, settings: renderSettings, account: renderAccount };
+const TABS = { dashboard: renderDashboard, orders: renderOrders, queue: renderQueue, inbox: renderInbox, products: renderProducts, giftcards: renderGiftCards, customers: renderCustomers, uploads: renderUploads, settings: renderSettings, account: renderAccount };
 let leaveGuard = null; // returns true if it's OK to leave the current tab
 
 function openTab(name) {
@@ -256,6 +256,7 @@ async function renderOrders() {
               <div>Name</div><div>${esc(c.name)}</div>
               <div>Email</div><div><a href="mailto:${esc(c.email)}?subject=${encodeURIComponent(`Order ${o.number}`)}">${esc(c.email)}</a></div>
               ${c.phone ? `<div>Phone</div><div>${esc(c.phone)}</div>` : ''}
+              <div>Account</div><div>${o.customerId ? '👤 Has an account' : '<span class="muted">Guest</span>'}</div>
               ${c.address ? `<div>Address</div><div style="white-space:pre-line">${esc(c.address)}</div>` : ''}
               <div>Delivery</div><div>${esc(t.shippingName)}</div>
               <div>Placed</div><div>${fmtDate(o.createdAt)}</div>
@@ -529,6 +530,44 @@ async function renderInbox() {
     } catch (err) { alert(err.message); }
   });
   await draw();
+}
+
+// ======================= customers =======================
+
+async function renderCustomers() {
+  const v = $('#view');
+  const list = await call('/api/admin/customers');
+  let q = '';
+  v.innerHTML = `
+    <div class="head"><h1>Customers</h1><input id="c-find" type="search" placeholder="Name or email" style="max-width:240px"></div>
+    <p class="help">Customers who made an account. Guests are not listed (their details are on their orders). Customers can delete their own account; turn accounts off in Settings › Customer accounts.</p>
+    <div class="stat-cards" id="c-stats"></div>
+    <div class="wrap-x"><table class="list"><thead><tr><th>Name</th><th>Email</th><th>Orders</th><th>Spent</th><th>Joined</th><th></th></tr></thead><tbody id="c-rows"></tbody></table></div>`;
+  function draw() {
+    const shown = list.filter((c) => !q || `${c.name} ${c.email}`.toLowerCase().includes(q));
+    $('#c-stats').innerHTML = `<div class="stat-card"><div class="k">Accounts</div><div class="v">${list.length}</div></div><div class="stat-card"><div class="k">With an order</div><div class="v">${list.filter((c) => c.orders).length}</div></div>`;
+    $('#c-rows').innerHTML = shown.length ? shown.map((c) => `<tr data-id="${esc(c.id)}">
+        <td><strong>${esc(c.name)}</strong>${c.phone ? `<div class="muted" style="font-size:.85rem">${esc(c.phone)}</div>` : ''}</td>
+        <td><a href="mailto:${esc(c.email)}">${esc(c.email)}</a>${c.verified ? '' : ' <span class="badge" title="Has not clicked the confirmation link yet">not confirmed</span>'}</td>
+        <td>${c.orders}${c.lastOrder ? `<div class="muted" style="font-size:.85rem">last ${fmtDate(c.lastOrder)}</div>` : ''}</td>
+        <td>${fmtMoney(c.spent)}</td>
+        <td>${fmtDate(c.createdAt)}</td>
+        <td><button class="btn danger small" data-del>Delete</button></td>
+      </tr>`).join('') : '<tr><td colspan="6" class="muted">No customer accounts yet.</td></tr>';
+  }
+  $('#c-find').addEventListener('input', (e) => { q = e.target.value.toLowerCase(); draw(); });
+  v.addEventListener('click', async (e) => {
+    if (!e.target.hasAttribute('data-del')) return;
+    const id = e.target.closest('tr').dataset.id;
+    const c = list.find((x) => x.id === id);
+    if (!confirm(`Delete the account of ${c.name} (${c.email})? Their orders stay; they just won't be tied to an account.`)) return;
+    try {
+      await call(`/api/admin/customers/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      list.splice(list.indexOf(c), 1);
+      draw();
+    } catch (err) { alert(err.message); }
+  });
+  draw();
 }
 
 // ======================= gift cards =======================
@@ -1003,7 +1042,7 @@ const SECTION_TITLES = {
   pricing: 'Pricing', printer: 'Printer', materials: 'Materials', infillOptions: 'Infill options', layerHeights: 'Layer heights',
   finishes: 'Finishes', shipping: 'Shipping', checkout: 'Checkout', orders: 'Orders', notifications: 'Email notifications',
   security: 'Security', seo: 'Search engines (SEO)', social: 'Social links', legal: 'Terms & policies',
-  payments: 'Payments (Stripe)', discounts: 'Discount codes', giftCards: 'Gift cards', backups: 'Backups',
+  payments: 'Payments (Stripe)', discounts: 'Discount codes', giftCards: 'Gift cards', customers: 'Customer accounts', backups: 'Backups',
 };
 const SELECTS = {
   'quoting.defaultUnit': [['mm', 'Millimeters'], ['cm', 'Centimeters'], ['in', 'Inches']],

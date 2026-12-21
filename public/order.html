@@ -18,6 +18,37 @@
     const t = q.get('t');
     const fmtDate = (iso) => new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
+    // A guest order: offer an account, or adding it to the one you're logged in to.
+    async function accountBox() {
+      const box = $('#acct-box');
+      const me = (await api('/api/account').catch(() => ({}))).customer;
+      box.innerHTML = me
+        ? `<h2 style="font-size:1.2rem">Save this order to your account?</h2>
+           <p class="muted" style="margin-top:-4px">You're logged in as ${esc(me.email)}.</p>
+           <button class="btn" id="acct-go">Add to my account</button><div id="acct-out"></div>`
+        : `<h2 style="font-size:1.2rem">Keep track of your orders</h2>
+           <p class="muted" style="margin-top:-4px">Create an account with this order's email: this order and future ones show up in one place, and checkout fills itself in.</p>
+           <form id="acct-form" style="max-width:420px">
+             <div class="field"><label for="acct-pass">Choose a password (8 characters or more)</label><input id="acct-pass" type="password" autocomplete="new-password"></div>
+             <button class="btn" id="acct-go" type="submit">Create account</button>
+           </form>
+           <p class="muted" style="font-size:.85rem;margin:8px 0 0">Already have one? <a href="/account?next=${encodeURIComponent(location.pathname + location.search)}">Log in</a> to add this order.</p>
+           <div id="acct-out"></div>`;
+      box.classList.remove('hidden');
+      const go = async (e) => {
+        e.preventDefault();
+        $('#acct-go').disabled = true;
+        try {
+          await api('/api/account/from-order', { method: 'POST', body: { o: id, t, password: $('#acct-pass')?.value } });
+          box.innerHTML = '<p class="ok-text" style="margin:0">✓ This order is saved to <a href="/account">your account</a>.</p>';
+        } catch (err) {
+          $('#acct-out').innerHTML = `<div class="notice error" style="margin-top:10px">${esc(err.message)}</div>`;
+          $('#acct-go').disabled = false;
+        }
+      };
+      (me ? $('#acct-go') : $('#acct-form')).addEventListener(me ? 'click' : 'submit', go);
+    }
+
     function paymentPill(o) {
       const p = o.payment;
       if (o.cancelled) return '<span class="status-pill bad">Cancelled</span>';
@@ -61,6 +92,7 @@
               ${o.tracking ? `<div class="notice ok" style="margin-top:18px">🚚 Shipped${o.tracking.carrier ? ` with ${esc(o.tracking.carrier)}` : ''}. Tracking number: <strong>${esc(o.tracking.number)}</strong>
                 ${o.tracking.url ? `<div style="margin-top:10px"><a class="btn small" href="${esc(o.tracking.url)}" target="_blank" rel="noopener">Track the package</a></div>` : ''}</div>` : ''}
             </section>
+            ${s.customers?.accountsEnabled && !o.linked ? '<section class="card hidden" id="acct-box"></section>' : ''}
             ${o.reviewable.length ? `<section class="card" id="review-box">
               <h2 style="font-size:1.2rem">How did we do?</h2>
               <p class="muted" style="margin-top:-4px">A quick review helps other customers. It appears on the product page with your first name and last initial.</p>
@@ -108,6 +140,7 @@
           btn.disabled = false;
         }
       }));
+      if ($('#acct-box')) accountBox();
       $('#pay')?.addEventListener('click', async (e) => {
         e.target.disabled = true;
         e.target.textContent = 'Opening the payment page…';
