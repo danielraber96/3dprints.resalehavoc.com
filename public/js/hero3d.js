@@ -2,8 +2,8 @@
 import * as THREE from 'three';
 
 export function startHero3d(container, color, accent) {
-  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  const renderer = new THREE.WebGLRenderer({ antialias: window.devicePixelRatio < 2, alpha: true, powerPreference: 'low-power' });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
   container.append(renderer.domElement);
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(35, 1, 0.1, 100);
@@ -18,7 +18,7 @@ export function startHero3d(container, color, accent) {
   scene.add(rim);
 
   // Fine ridges across the surface, like the layer lines of a 3D print.
-  const geom = new THREE.TorusKnotGeometry(1.15, 0.38, 320, 48);
+  const geom = new THREE.TorusKnotGeometry(1.15, 0.38, 240, 36);
   const pos = geom.attributes.position;
   const v = new THREE.Vector3();
   const n = new THREE.Vector3();
@@ -45,14 +45,30 @@ export function startHero3d(container, color, accent) {
   resize();
 
   const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const clock = new THREE.Clock();
-  const loop = () => {
-    const t = clock.getElapsedTime();
+  // Turn only while it's on screen, at up to 30 frames a second: it moves
+  // slowly, and this keeps phones cool and the page quick to respond.
+  let t = 0;
+  let last = 0;
+  let frame = 0;
+  let visible = true;
+  const draw = () => {
     mesh.rotation.y = 0.2 + t * 0.25;
     mesh.rotation.x = 0.5 + Math.sin(t * 0.4) * 0.12;
     mesh.position.y = Math.sin(t * 0.8) * 0.08;
     renderer.render(scene, camera);
-    if (!still) requestAnimationFrame(loop);
   };
-  loop();
+  const loop = (now) => {
+    frame = requestAnimationFrame(loop);
+    if (now - last < 32) return;
+    t += Math.min(now - last, 100) / 1000;
+    last = now;
+    draw();
+  };
+  const run = () => {
+    cancelAnimationFrame(frame);
+    if (!still && visible && !document.hidden) frame = requestAnimationFrame((now) => { last = now; loop(now); });
+  };
+  draw();
+  new IntersectionObserver(([e]) => { visible = e.isIntersecting; run(); }).observe(container);
+  document.addEventListener('visibilitychange', run);
 }

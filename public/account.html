@@ -15,8 +15,12 @@
   <script type="module">
     import { initPage, api, esc, money, addressFieldsHtml, wireAddress, getCart, setCart, toast, $ } from '/js/common.js';
 
-    const s = await initPage('account');
     const params = new URLSearchParams(location.search);
+    // Ask who's logged in while the page loads (not after a confirm link,
+    // which can change the answer).
+    let firstLoad = params.get('confirm') || params.get('reset') ? null : api('/api/account');
+    firstLoad?.catch(() => {});
+    const s = await initPage('account', { waitFor: firstLoad });
     const next = /^\/[a-z0-9/-]*$/i.test(params.get('next') || '') ? params.get('next') : '';
     const view = $('#view');
     const notice = (msg, kind = 'ok') => { $('#notice').innerHTML = msg ? `<div class="notice ${kind}" style="margin-bottom:18px">${msg}</div>` : ''; };
@@ -49,7 +53,8 @@
     }
 
     async function load() {
-      const r = await api('/api/account');
+      const r = await (firstLoad || api('/api/account'));
+      firstLoad = null;
       if (r.customer) showAccount(r); else showLogin();
     }
 

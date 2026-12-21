@@ -294,3 +294,18 @@ test('addresses in parts, and the Pirate Ship export', async () => {
   assert.strictEqual(r.headers.get('x-orders'), '1');
   assert.strictEqual((await req('GET', '/api/admin/orders/pirateship.csv', null, { anon: true })).status, 401);
 });
+
+test('speed and polish: favicon, compressed files, room kept for the header', async () => {
+  let r = await req('GET', '/favicon.ico', null, { anon: true });
+  assert.strictEqual(r.status, 302);
+  assert.strictEqual(r.headers.get('location'), '/favicon.svg');
+  r = await req('GET', '/favicon.svg', null, { anon: true });
+  assert.match(r.headers.get('content-type'), /svg/);
+  assert.match(r.text, /<svg[\s\S]*<\/svg>/);
+  // fetch() asks for gzip by default, and the header says what came back.
+  const res = await fetch(`${base}/vendor/three/build/three.core.js`, { headers: { 'Accept-Encoding': 'gzip' } });
+  assert.match(res.headers.get('content-encoding') || '', /gzip|br|deflate/);
+  r = await req('GET', '/terms', null, { anon: true });
+  assert.match(r.text, /<body>\s*<div id="hdr-slot"/);
+  assert.match(r.text, /<link rel="icon" href="\/favicon.svg"/);
+});

@@ -228,12 +228,12 @@ function footer(s) {
   ].filter(Boolean).join('');
   return `<footer class="site-footer"><div class="inner">
     <div>
-      <h4>${esc(g.siteName)}</h4>
+      <h2>${esc(g.siteName)}</h2>
       <p style="margin:0">${esc(s.appearance.footerText)}</p>
       ${social.length ? `<div class="socials">${social.map(([n, u]) => `<a href="${esc(safeUrl(u))}" target="_blank" rel="noopener">${n}</a>`).join('')}</div>` : ''}
     </div>
     <div>
-      <h4>Shop</h4>
+      <h2>Shop</h2>
       <ul>
         ${s.store.enabled ? `<li><a href="/#shop">${esc(s.store.title)}</a></li>` : ''}
         ${s.quoting.enabled ? `<li><a href="/quote">${esc(s.quoting.title)}</a></li>` : ''}
@@ -243,7 +243,7 @@ function footer(s) {
       </ul>
     </div>
     <div>
-      <h4>Help</h4>
+      <h2>Help</h2>
       <ul>
         ${contact}
         <li><a href="/terms">Terms &amp; policies</a></li>
@@ -288,11 +288,20 @@ export function reviewsHtml(reviews) {
   }).join('')}</div>`;
 }
 
-export async function initPage(active) {
+// waitFor: a request the page needs before it can draw itself (for example,
+// whether someone is logged in). The page stays hidden until it's back, for
+// at most 1.5 seconds, so its layout doesn't jump when the answer arrives.
+export async function initPage(active, { waitFor } = {}) {
   const s = await getSettings();
+  if (waitFor) await Promise.race([Promise.resolve(waitFor).catch(() => {}), new Promise((r) => setTimeout(r, 1500))]);
+  // The page's own script fills in its text right after this returns; show
+  // the page (hidden by site.css until now) on the next frame.
+  requestAnimationFrame(() => document.body.classList.add('ready'));
   applyTheme(s);
   applyPageExtras(s);
-  document.body.insertAdjacentHTML('afterbegin', header(s, active));
+  const slot = document.getElementById('hdr-slot');
+  if (slot) slot.outerHTML = header(s, active);
+  else document.body.insertAdjacentHTML('afterbegin', header(s, active));
   document.body.insertAdjacentHTML('beforeend', footer(s));
   updateCartCount();
   const toggle = $('#nav-toggle');

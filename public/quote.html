@@ -113,7 +113,6 @@
 
   <script type="module">
     import { initPage, api, esc, money, addToCart, toast, swatchColor, $ } from '/js/common.js';
-    import { ModelViewer } from '/js/viewer.js';
 
     const s = await initPage('quote');
     if (s && !s.quoting.enabled) {
@@ -209,7 +208,13 @@
         ].map(([k, v]) => `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('');
       }
 
-      function ensureViewer() {
+      // The 3D viewer (and the large 3D library behind it) loads in the
+      // background, so the page itself shows up right away.
+      const viewerModule = import('/js/viewer.js');
+      viewerModule.catch(() => {});
+      async function ensureViewer() {
+        if (viewer) return;
+        const { ModelViewer } = await viewerModule;
         if (viewer) return;
         viewer = new ModelViewer($('#viewer'), {
           buildVolume: [s.printer.buildVolumeXmm, s.printer.buildVolumeYmm, s.printer.buildVolumeZmm],
@@ -266,7 +271,7 @@
         $('#unit').disabled = !unitSelectable;
         $('#unit').title = ext === '3mf' ? '3MF files include their own units' : '';
 
-        ensureViewer();
+        await ensureViewer().catch(() => {});
         $('#save-result').innerHTML = '';
 
         const fd = new FormData();
@@ -274,7 +279,7 @@
         fd.append('unit', $('#unit').value);
         fd.append('options', JSON.stringify(options()));
 
-        const preview = viewer.load(file, ext, $('#unit').value)
+        const preview = (viewer ? viewer.load(file, ext, $('#unit').value) : Promise.reject(new Error('No 3D preview')))
           .catch(() => toast('The 3D preview could not be shown, but your quote still works.', 4000))
           .finally(() => $('#viewer-loading').classList.add('hidden'));
 
@@ -441,10 +446,10 @@
           updateKeepNote();
           $('#save-result').innerHTML = '<div class="notice info">This is your saved quote. Prices use our current rates.</div>';
 
-          ensureViewer();
+          await ensureViewer().catch(() => {});
           const blob = await fetch(`/api/quote/saved/${encodeURIComponent(id)}/file`).then((r) => { if (!r.ok) throw new Error(); return r.blob(); });
           currentFile = new File([blob], saved.fileName);
-          await viewer.load(currentFile, saved.ext, saved.unit).catch(() => toast('The 3D preview could not be shown, but your quote still works.', 4000));
+          await (viewer ? viewer.load(currentFile, saved.ext, saved.unit) : Promise.reject(new Error('No 3D preview'))).catch(() => toast('The 3D preview could not be shown, but your quote still works.', 4000));
         } catch (e) {
           showError(e.message || 'This saved quote could not be opened.');
         } finally {

@@ -38,6 +38,8 @@ const settings = () => store.get().settings;
 
 const app = express();
 app.disable('x-powered-by');
+// Squeeze text (pages, scripts, the 3D library) before sending: much faster on phones.
+app.use(require('compression')());
 // Cloudflare Tunnel (or another proxy) runs on this computer and passes on
 // the visitor's address and https. Only trust it from this computer.
 app.set('trust proxy', process.env.TRUST_PROXY || 'loopback');
@@ -2060,6 +2062,17 @@ app.get(
 app.use('/media', (req, res, next) => (req.path.startsWith('/.') ? res.status(404).end() : next()), express.static(store.MEDIA_DIR, { maxAge: '365d', immutable: true }));
 app.get('/sitemap.xml', (req, res) => res.type('application/xml').send(seo.sitemap(settings(), store.get(), baseUrl(req))));
 app.get('/robots.txt', (req, res) => res.type('text').send(seo.robots(baseUrl(req))));
+// Browsers ask for /favicon.ico on their own. Send the one set in Appearance,
+// or a simple icon with the shop's first letter in its main color.
+app.get('/favicon.svg', (req, res) => {
+  const s = settings();
+  const color = /^#[0-9a-f]{3,8}$/i.test(s.appearance.primaryColor) ? s.appearance.primaryColor : '#e0562b';
+  const letter = (String(s.general.siteName || '').trim().charAt(0) || '?').toUpperCase()
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  res.set('Cache-Control', 'public, max-age=86400');
+  res.type('image/svg+xml').send(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="${color}"/><text x="32" y="45" font-family="Arial, Helvetica, sans-serif" font-size="38" font-weight="700" text-anchor="middle" fill="#fff">${letter}</text></svg>`);
+});
+app.get('/favicon.ico', (req, res) => res.redirect(302, settings().appearance.faviconUrl || '/favicon.svg'));
 app.use(assets.middleware());
 // The admin page, stamped like the others.
 app.get(['/admin', '/admin/', '/admin/index.html'], (req, res) => {

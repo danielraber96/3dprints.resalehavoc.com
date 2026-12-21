@@ -14,7 +14,7 @@
       }
     }
   </script>
-  <script src="/vendor/clipper/clipper.js"></script>
+  <script src="/vendor/clipper/clipper.js" defer></script>
 </head>
 <body>
   <main>
@@ -77,11 +77,13 @@
   </main>
 
   <script type="module">
-    import * as THREE from 'three';
-    import { parse as parseFont } from 'opentype.js';
     import { initPage, esc, money, addToCart, toast, swatchColor, galleryHtml, wireGalleries, $ } from '/js/common.js';
-    import { ModelViewer, colorFromName } from '/js/viewer.js';
-    import { keychainGeometries, keychainShapes } from '/js/keychain-model.js';
+
+    // The 3D library is large: start downloading it now, but show the page's
+    // text first instead of waiting for it.
+    const libs = Promise.all([import('three'), import('opentype.js'), import('/js/viewer.js'), import('/js/keychain-model.js')]);
+    libs.catch(() => {});
+    let THREE, parseFont, ModelViewer, colorFromName, keychainGeometries, keychainShapes;
 
     const s = await initPage('keychain');
     const k = s?.keychains;
@@ -99,6 +101,7 @@
         wireGalleries($('#kc-gallery'));
       }
       document.title = `${k.heading} · ${s.general.siteName}`;
+      [THREE, { parse: parseFont }, { ModelViewer, colorFromName }, { keychainGeometries, keychainShapes }] = await libs;
       const textInput = $('#text');
       textInput.placeholder = k.placeholderText;
       textInput.maxLength = k.maxCharacters;

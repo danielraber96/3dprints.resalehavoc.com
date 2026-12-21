@@ -62,7 +62,8 @@
     const addr = wireAddress();
     const shipTo = addr.get;
 
-    const s = await initPage('cart');
+    const accountReq = api('/api/account').catch(() => ({}));
+    const s = await initPage('cart', { waitFor: accountReq });
     if (s) {
       const c = s.checkout;
       $('#phone-opt').classList.toggle('hidden', c.requirePhone);
@@ -102,7 +103,7 @@
 
       let account = null;
       if (s.customers?.accountsEnabled && c.enabled) {
-        api('/api/account').then((r) => {
+        accountReq.then((r) => {
           account = r.customer;
           if (account) {
             // Fill in the saved details, leaving anything already typed.

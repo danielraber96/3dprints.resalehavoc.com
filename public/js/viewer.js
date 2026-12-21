@@ -62,15 +62,25 @@ export class ModelViewer {
     this.resizeObserver.observe(container);
     this.resize();
 
-    const loop = () => {
+    // Draw only when something moved (plus a slow idle redraw as a safety
+    // net), so a still model doesn't keep the phone's processor busy.
+    this.dirty = true;
+    this.controls.addEventListener('change', () => { this.dirty = true; });
+    let last = 0;
+    const loop = (now = 0) => {
       this.frame = requestAnimationFrame(loop);
-      this.controls.update();
-      this.renderer.render(this.scene, this.camera);
+      const moved = this.controls.update();
+      if (moved || this.dirty || now - last > 500) {
+        this.renderer.render(this.scene, this.camera);
+        this.dirty = false;
+        last = now;
+      }
     };
     loop();
   }
 
   drawBed() {
+    this.dirty = true;
     this.bed.clear();
     const [x, y, z] = this.buildVolume; // printer X/Y is the floor, Z is up
     const plate = new THREE.Mesh(
@@ -98,6 +108,7 @@ export class ModelViewer {
   }
 
   resize() {
+    this.dirty = true;
     const w = this.container.clientWidth || 1;
     const h = this.container.clientHeight || 1;
     this.renderer.setSize(w, h, false);
@@ -133,6 +144,7 @@ export class ModelViewer {
 
   // Shows a product's view-only preview (see lib/preview.js on the server).
   loadPreview(arrayBuffer) {
+    this.dirty = true;
     const HEADER = 36;
     const dv = new DataView(arrayBuffer);
     if (arrayBuffer.byteLength < HEADER || dv.getUint32(0, true) !== 0x31565048) throw new Error('Not a preview');
@@ -169,6 +181,7 @@ export class ModelViewer {
   // keepView: leave the camera where the visitor put it (used by the live
   // keychain preview, which replaces the model on every keystroke).
   place(object, scale, { keepView = false } = {}) {
+    this.dirty = true;
     const wrapper = new THREE.Group();
     object.scale.setScalar(scale);
     // 3D printing files are Z-up; three.js is Y-up.
@@ -191,6 +204,7 @@ export class ModelViewer {
   }
 
   fit() {
+    this.dirty = true;
     if (!this.model) return;
     const box = new THREE.Box3().setFromObject(this.model);
     const size = box.getSize(new THREE.Vector3());
@@ -207,6 +221,7 @@ export class ModelViewer {
   }
 
   setColor(name) {
+    this.dirty = true;
     const c = colorFromName(name);
     this.material.color.set(c.hex);
     this.material.transparent = Boolean(c.transparent);
@@ -217,15 +232,18 @@ export class ModelViewer {
   }
 
   setWireframe(on) {
+    this.dirty = true;
     this.material.wireframe = on;
   }
 
   setAutoRotate(on) {
+    this.dirty = true;
     this.controls.autoRotate = on;
     this.controls.autoRotateSpeed = 2;
   }
 
   showBuildVolume(on) {
+    this.dirty = true;
     this.volumeBox.visible = on;
   }
 

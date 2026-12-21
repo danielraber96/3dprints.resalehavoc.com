@@ -53,7 +53,7 @@
       // features
       if (h.showFeatures && h.features.length) {
         sections.push(`<section class="section" style="padding-top:12px"><div class="wrap"><div class="features">
-          ${h.features.map((f) => `<div class="feature"><div class="icon" aria-hidden="true">${esc(f.icon)}</div><h3>${esc(f.title)}</h3><p>${esc(f.text)}</p></div>`).join('')}
+          ${h.features.map((f) => `<div class="feature"><div class="icon" aria-hidden="true">${esc(f.icon)}</div><h2>${esc(f.title)}</h2><p>${esc(f.text)}</p></div>`).join('')}
         </div></div></section>`);
       }
 
@@ -146,7 +146,12 @@
       wireGalleries($('#home'));
 
       if (hero3d) {
-        import('/js/hero3d.js').then(({ startHero3d }) => startHero3d($('#hero-3d'), a.primaryColor, a.accentColor)).catch(() => {});
+        // Start the 3D shape once the page has finished loading, so it never
+        // holds up the text and buttons.
+        const start3d = () => (window.requestIdleCallback || setTimeout)(() => {
+          import('/js/hero3d.js').then(({ startHero3d }) => startHero3d($('#hero-3d'), a.primaryColor, a.accentColor)).catch(() => {});
+        }, { timeout: 1500 });
+        if (document.readyState === 'complete') start3d(); else addEventListener('load', start3d, { once: true });
       }
 
       if (shop) {

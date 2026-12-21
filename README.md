@@ -198,6 +198,8 @@ Checkout asks for the address in parts (street, apartment, city, state, ZIP, cou
 
 Pictures are served as resized WebP copies that fit the space they fill (and sharper ones for Retina screens), cached by browsers and Cloudflare for a year. If the picture tool (`sharp`) can't be installed, the original pictures are used. Optional: Cloudflare Web Analytics (Settings → Search engines) for visitor numbers without cookies.
 
+Text files (pages, scripts and the 3D library) are compressed before sending. The 3D library loads in the background, so the quote and keychain pages show their text right away. The 3D views only redraw when something moves, and the home page shape pauses when it's scrolled out of view. Pages stay hidden for a moment while they fill in their text, so nothing jumps around as they load. Lighthouse (in Chrome: right-click → Inspect → Lighthouse) scores 100 for accessibility, best practices and SEO on every page, and 95–100 for speed on most. The home page and keychain designer score lower for speed because of their 3D. Turning off the hero 3D shape in Settings → Home page raises the home page score.
+
 ## Where things are stored
 
 Everything the site saves goes in the `data/` folder, which is not committed to git:
