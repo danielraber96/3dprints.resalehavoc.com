@@ -25,6 +25,7 @@ const images = require('./lib/images');
 const documents = require('./lib/documents');
 const giftcards = require('./lib/giftcards');
 const assets = require('./lib/assets');
+const address = require('./lib/address');
 const QRCode = require('qrcode');
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -671,7 +672,23 @@ app.post(
     if (discountError) throw new HttpError(409, discountError);
     if (giftCardError) throw new HttpError(409, giftCardError);
     const ships = priced.some((i) => i.type !== 'giftcard');
-    if (ships && s.checkout.requireShippingAddress && totals.shippingId !== 'pickup' && !customer.address) throw new HttpError(400, 'Enter a shipping address.');
+    const needsAddress = ships && totals.shippingId !== 'pickup';
+    if (needsAddress && c.shipTo && typeof c.shipTo === 'object') {
+      // The address in parts (street, city, state, ZIP), ready for label services.
+      const parts = address.clean(c.shipTo);
+      const filled = Object.entries(parts).some(([k, v]) => k !== 'country' && v);
+      if (s.checkout.requireShippingAddress || filled) {
+        const why = address.problem(parts);
+        if (why) throw new HttpError(400, why);
+      }
+      if (filled) {
+        customer.shipTo = parts;
+        customer.address = address.format(parts);
+      }
+    } else if (!needsAddress) {
+      customer.address = '';
+    }
+    if (needsAddress && s.checkout.requireShippingAddress && !customer.address) throw new HttpError(400, 'Enter a shipping address.');
 
     const card = payments.enabled(s) && !(s.payments.allowPayLater && req.body.payMethod === 'later') && totals.total > 0;
     const d = store.get();
@@ -1573,6 +1590,52 @@ app.get('/api/admin/stats', (req, res) => {
     statusCounts,
     discountUses: Object.entries(all.reduce((acc, o) => { if (o.totals.discountCode && o.status !== s.orders.cancelledStatus) acc[o.totals.discountCode] = (acc[o.totals.discountCode] || 0) + 1; return acc; }, {})).map(([code, uses]) => ({ code, uses })),
   });
+});
+
+// Orders to ship, as a spreadsheet for Pirate Ship's "Import spreadsheet".
+// ?ids=a,b picks orders; otherwise every paid order that still has to ship
+// (?all=1 includes ones already exported). Exported orders are marked.
+app.get('/api/admin/orders/pirateship.csv', (req, res) => {
+  const s = settings();
+  const d = store.get();
+  const done = new Set([s.orders.cancelledStatus, s.orders.awaitingPaymentStatus, 'Shipped', 'Completed']);
+  const ships = (o) => o.items.some((i) => i.type !== 'giftcard') && o.totals.shippingId !== 'pickup' && o.totals.shippingId !== 'email' && (o.customer.shipTo || o.customer.address);
+  const ids = String(req.query.ids || '').split(',').filter(Boolean);
+  const list = ids.length
+    ? d.orders.filter((o) => ids.includes(o.id) && ships(o))
+    : d.orders.filter((o) => ships(o) && !done.has(o.status) && o.payment?.status === 'paid' && (req.query.all === '1' || !o.labelExportedAt)).reverse();
+  if (!list.length) throw new HttpError(404, ids.length ? 'This order has nothing to ship by carrier (pickup, gift cards only or no address).' : 'No paid orders are waiting to ship. Orders already exported are left out.');
+  const cell = (v) => {
+    const t = String(v ?? '');
+    const safe = /^[=+\-@\t\r]/.test(t) ? `'${t}` : t;
+    return /[",\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+  };
+  const box = (n) => (Number(n) > 0 ? Number(n) : '');
+  let unsure = 0;
+  const head = ['Order ID', 'Name', 'Company', 'Address', 'Address 2', 'City', 'State', 'Zipcode', 'Country', 'Email', 'Phone', 'Pounds', 'Ounces', 'Length', 'Width', 'Height', 'Rubber Stamp 1', 'Rubber Stamp 2'];
+  const rows = list.map((o) => {
+    let p = o.customer.shipTo;
+    if (!p) {
+      const guess = address.parse(o.customer.address);
+      if (!guess.ok) unsure += 1;
+      p = guess.parts;
+    }
+    const kg = o.totals.weightKg || parcelKg(s, itemsGrams(s, o.items));
+    const oz = kg * 35.27396;
+    const lb = Math.floor(oz / 16);
+    const items = o.items.filter((i) => i.type !== 'giftcard').map((i) => `${i.quantity}x ${payments.itemTitle(i)}`).join(', ');
+    return [
+      o.number, o.customer.name, '', p.line1, p.line2, p.city, p.state, p.zip, address.countryCode(p.country), o.customer.email, o.customer.phone,
+      kg ? lb : '', kg ? Math.ceil((oz - lb * 16) * 10) / 10 : '',
+      box(s.shipping.boxLengthIn), box(s.shipping.boxWidthIn), box(s.shipping.boxHeightIn),
+      o.number, items.slice(0, 60),
+    ];
+  });
+  const now = new Date().toISOString();
+  for (const o of list) o.labelExportedAt = now;
+  store.save();
+  res.set({ 'Content-Disposition': `attachment; filename="pirateship-${now.slice(0, 10)}.csv"`, 'X-Orders': String(list.length), 'X-Unsure-Addresses': String(unsure) });
+  res.type('text/csv').send([head, ...rows].map((r) => r.map(cell).join(',')).join('\r\n'));
 });
 
 app.get('/api/admin/orders.csv', (req, res) => {

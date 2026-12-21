@@ -157,6 +157,17 @@ How it works:
 
 Each delivery option has a base price that covers up to **Included kg**, then **Price per extra kg** for every started kilo above that, and an optional **Max kg** (an envelope option can stop at 0.5 kg, for example). The parcel weight is the products' weights (set on each product), the keychains' weight and the estimated weight of custom prints, plus **Packaging grams**. The cart updates the prices as the cart changes. Options saved before this change keep their flat price until you fill in the new fields.
 
+## Shipping labels with Pirate Ship
+
+Checkout asks for the address in parts (street, apartment, city, state, ZIP, country), so it can go straight to a label service.
+
+- **Admin → Orders → 📦 Pirate Ship export** downloads every paid order that still has to ship and hasn't been exported yet. Each order also has its own **📦 Pirate Ship** button (✓ once exported).
+- In Pirate Ship: **Ship → Import spreadsheet**, upload the file. The first time, check that it matched the columns (Address, City, State, Zipcode, Pounds, Ounces…); Pirate Ship remembers it.
+- Weight is the products' weights plus packaging, the same as the shipping price. Set your usual box size in Settings → Shipping (Box length/width/height, inches) to fill in the dimensions; USPS cubic prices need them.
+- The order number goes on the label (Rubber Stamp 1), with a short item list (Rubber Stamp 2).
+- Older orders, from before the address was split up, are split automatically where they end in "City, ST 12345"; any that can't be are flagged when you export, and Pirate Ship asks you to fix them.
+- After buying labels, type the tracking numbers into the orders (or use Pirate Ship's own tracking emails).
+
 ## Security
 
 - **Two-step login**: Admin → Account & users → Two-step login. Scan the QR code with an authenticator app, then save the 8 recovery codes it shows. After that, logging in needs your password and a 6-digit code. Another admin can turn it off for someone who lost their phone; on the Mac, `npm run create-admin` resetting a password also turns it off.

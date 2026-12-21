@@ -245,3 +245,52 @@ test('scripts and styles carry a version, so updates never mix old and new files
   assert.match(r.text, new RegExp(`from '/js/common\\.js\\?v=${v}'`));
   assert.strictEqual((await req('GET', '/nope', null, { anon: true })).status, 404);
 });
+
+test('addresses in parts, and the Pirate Ship export', async () => {
+  for (const x of store.get().orders) x.labelExportedAt = 'earlier test';
+  const shipTo = { line1: '12 Elm St', line2: 'Apt 3', city: 'Albany', state: 'new york', zip: '12207', country: 'USA' };
+  let r = await req('POST', '/api/orders', { items: [vase()], shippingId: 'standard', customer: { ...customer, address: '', shipTo: { ...shipTo, zip: '122' } }, payMethod: 'later' });
+  assert.strictEqual(r.status, 400);
+  assert.match(r.json.error, /ZIP/);
+  r = await req('POST', '/api/orders', { items: [vase()], shippingId: 'standard', customer: { ...customer, address: '', shipTo: { ...shipTo, state: '' } }, payMethod: 'later' });
+  assert.match(r.json.error, /state/);
+  r = await req('POST', '/api/orders', { items: [vase(2)], shippingId: 'standard', customer: { ...customer, address: '', shipTo }, payMethod: 'later' });
+  assert.strictEqual(r.status, 200, r.text);
+  const o = store.get().orders.find((x) => x.number === r.json.number);
+  assert.deepStrictEqual(o.customer.shipTo, { line1: '12 Elm St', line2: 'Apt 3', city: 'Albany', state: 'NY', zip: '12207', country: 'United States' });
+  assert.strictEqual(o.customer.address, '12 Elm St\nApt 3\nAlbany, NY 12207');
+  // An older order with the address typed as one block.
+  const r2 = await req('POST', '/api/orders', { items: [vase()], shippingId: 'standard', customer: { ...customer, address: '9 Pine Ave\nAustin, TX 78701' }, payMethod: 'later' });
+  const o2 = store.get().orders.find((x) => x.number === r2.json.number);
+
+  // Not paid yet: nothing to export.
+  r = await req('GET', '/api/admin/orders/pirateship.csv');
+  assert.strictEqual(r.status, 404);
+  for (const x of [o, o2]) await req('PUT', `/api/admin/orders/${x.id}`, { paymentStatus: 'paid' });
+  store.get().settings.shipping.boxLengthIn = 8;
+  r = await req('GET', '/api/admin/orders/pirateship.csv');
+  assert.strictEqual(r.status, 200, r.text);
+  assert.strictEqual(r.headers.get('x-orders'), '2');
+  assert.strictEqual(r.headers.get('x-unsure-addresses'), '0');
+  const [head, ...rows] = r.text.split('\r\n').map((l) => l.split(','));
+  const col = (row, name) => row[head.indexOf(name)];
+  const row = rows.find((x) => x[0] === o.number);
+  assert.strictEqual(col(row, 'Address'), '12 Elm St');
+  assert.strictEqual(col(row, 'City'), 'Albany');
+  assert.strictEqual(col(row, 'State'), 'NY');
+  assert.strictEqual(col(row, 'Zipcode'), '12207');
+  assert.strictEqual(col(row, 'Country'), 'US');
+  assert.strictEqual(col(row, 'Length'), '8');
+  // 2 vases at 120 g + 150 g packaging = 390 g = 13.8 oz.
+  assert.strictEqual(col(row, 'Pounds'), '0');
+  assert.strictEqual(col(row, 'Ounces'), '13.8');
+  const row2 = rows.find((x) => x[0] === o2.number);
+  assert.strictEqual(col(row2, 'City'), 'Austin');
+  assert.strictEqual(col(row2, 'Zipcode'), '78701');
+  assert.ok(o.labelExportedAt);
+  // Exported orders are left out next time, unless picked by id.
+  assert.strictEqual((await req('GET', '/api/admin/orders/pirateship.csv')).status, 404);
+  r = await req('GET', `/api/admin/orders/pirateship.csv?ids=${o.id}`);
+  assert.strictEqual(r.headers.get('x-orders'), '1');
+  assert.strictEqual((await req('GET', '/api/admin/orders/pirateship.csv', null, { anon: true })).status, 401);
+});

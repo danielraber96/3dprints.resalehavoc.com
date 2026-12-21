@@ -140,6 +140,28 @@ for (const b of $$('.admin-nav button[data-tab]')) b.addEventListener('click', (
 
 // ======================= orders =======================
 
+// Downloads orders as a spreadsheet for Pirate Ship (Ship → Import spreadsheet).
+async function pirateShip(id) {
+  const res = await fetch(`/api/admin/orders/pirateship.csv${id ? `?ids=${encodeURIComponent(id)}` : ''}`);
+  if (!res.ok) {
+    const msg = (await res.json().catch(() => null))?.error || 'The export failed.';
+    alert(msg);
+    return false;
+  }
+  const blob = await res.blob();
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = (res.headers.get('Content-Disposition') || '').match(/filename="([^"]+)"/)?.[1] || 'pirateship.csv';
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  const n = Number(res.headers.get('X-Orders')) || 0;
+  const unsure = Number(res.headers.get('X-Unsure-Addresses')) || 0;
+  alert(`Exported ${n} order${n === 1 ? '' : 's'}. In Pirate Ship, go to Ship → Import spreadsheet and upload the file.${unsure ? `\n\n${unsure} older address${unsure === 1 ? ' was' : 'es were'} typed as one block and couldn't be split into street, city and ZIP. Pirate Ship will ask you to fix ${unsure === 1 ? 'it' : 'them'}.` : ''}`);
+  return true;
+}
+
 const PAY_LABELS = { paid: ['Paid', 'ok'], due: ['Payment due', 'warn'], unpaid: ['Not paid yet', 'warn'], refunded: ['Refunded', ''], expired: ['Not paid', 'bad'] };
 function payBadge(o) {
   const p = o.payment || { method: 'invoice', status: 'due' };
@@ -159,6 +181,7 @@ async function renderOrders() {
       <input id="o-search" type="search" placeholder="Search orders" style="max-width:240px">
       <select id="o-status" style="max-width:200px"><option value="">All statuses</option>${statuses.map((s) => `<option>${esc(s)}</option>`).join('')}</select>
       <a class="btn secondary small" href="/api/admin/orders.csv">Export CSV</a>
+      <button class="btn small" id="o-pirate" title="Paid orders that still have to ship and weren't exported yet, as a spreadsheet for Pirate Ship">📦 Pirate Ship export</button>
     </div>
     <div class="wrap-x"><table class="list"><thead><tr><th>Order</th><th>Date</th><th>Customer</th><th>Items</th><th>Total</th><th>Status</th></tr></thead><tbody id="o-rows"></tbody></table></div>
     <div id="o-detail"></div>`;
@@ -177,6 +200,7 @@ async function renderOrders() {
         <td><span class="status-pill">${esc(o.status)}</span></td>
       </tr>`).join('') : '<tr><td colspan="6" class="muted">No orders yet.</td></tr>';
   };
+  $('#o-pirate').addEventListener('click', () => pirateShip(''));
   $('#o-search').addEventListener('input', rows);
   $('#o-status').addEventListener('input', rows);
   rows();
@@ -196,6 +220,7 @@ async function renderOrders() {
           <a class="btn secondary small" href="${esc(o.orderUrl)}" target="_blank" rel="noopener" title="The page your customer sees (the link from their email)">Customer's order page ↗</a>
           <a class="btn secondary small" href="/api/admin/orders/${encodeURIComponent(o.id)}/document?type=slip" target="_blank" rel="noopener">Packing slip</a>
           <a class="btn secondary small" href="/api/admin/orders/${encodeURIComponent(o.id)}/document?type=invoice" target="_blank" rel="noopener">Invoice</a>
+          ${o.items.some((i) => i.type !== 'giftcard') && c.address && t.shippingId !== 'pickup' ? `<button class="btn secondary small" id="od-pirate" title="${o.labelExportedAt ? `Exported ${esc(fmtDate(o.labelExportedAt))}` : 'Download this order for Pirate Ship'}">📦 Pirate Ship${o.labelExportedAt ? ' ✓' : ''}</button>` : ''}
           <button class="btn danger small" id="od-delete">Delete order</button>
         </div>
         <div class="order-actions">
@@ -313,6 +338,12 @@ async function renderOrders() {
         showOrder(o);
         flash($('#od-pay-msg'), `Refunded ${fmtMoney(amount)}. It shows on the customer's statement in 5 to 10 days.`);
       } catch (e) { flash($('#od-pay-msg'), e.message, 'error'); }
+    });
+    $('#od-pirate')?.addEventListener('click', async () => {
+      if (await pirateShip(o.id)) {
+        o.labelExportedAt = new Date().toISOString();
+        $('#od-pirate').textContent = '📦 Pirate Ship ✓';
+      }
     });
     $('#od-delete').addEventListener('click', async () => {
       if (!confirm(`Delete order ${o.number}? This can't be undone.`)) return;

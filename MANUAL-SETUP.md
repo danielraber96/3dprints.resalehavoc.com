@@ -36,6 +36,7 @@ The code side is done. These steps need your accounts, your DNS or your phone, s
 
 - [ ] Each product: fill in **Weight (grams)** so shipping is priced right.
 - [ ] Settings → Shipping: set **Packaging grams**, and for each delivery option **Included kg**, **Price per extra kg** and **Max kg** (0 = no limit). Check prices in the cart with a heavy and a light order.
+- [ ] Make a free account at pirateship.com. Set your usual box size in Settings → Shipping (inches). To ship: Admin → Orders → **📦 Pirate Ship export**, then in Pirate Ship **Ship → Import spreadsheet** (check the column matching the first time).
 - [ ] Settings → Keychains → **Weight grams** (about 8 g for a standard one; weigh a real one).
 - [ ] Settings → Shop → **Low stock threshold** and stock numbers on products.
 - [ ] Settings → Gift cards: check the amounts and the wording, or turn them off. Many US states require gift cards not to expire within 5 years, so leave **Valid months** at 0 unless you know your rules.
@@ -60,6 +61,6 @@ The code side is done. These steps need your accounts, your DNS or your phone, s
 
 ## Not built (needs an account or a decision from you)
 
-- **Live carrier rates and shipping labels** (USPS/UPS through Shippo or EasyPost): needs an account and API key. Shipping is by weight with your own prices for now.
+- **Live carrier rates at checkout** (Shippo or EasyPost): needs an account and API key. Shipping is priced by weight with your own prices; labels are bought in Pirate Ship from the export.
 - **Shipping zones** (different prices by state or country): tell me your zones and prices if you want them.
 - **Sales tax by state** (Stripe Tax): needs to be turned on and set up in Stripe first; the shop uses one tax rate for now.

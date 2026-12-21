@@ -424,3 +424,9 @@ fieldset.pay-choice .check { margin-bottom: 8px; }
 .gift-card-art .gc-to { font-weight: 700; }
 .gift-card-art .gc-msg { opacity: .9; font-size: .9rem; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .gift-card-art .gc-code { font-family: ui-monospace, monospace; letter-spacing: .12em; opacity: .75; font-size: .85rem; }
+
+/* Shipping address in parts */
+fieldset.addr { border: 0; padding: 0; margin: 0 0 14px; min-width: 0; }
+fieldset.addr legend { font-weight: 800; padding: 0; margin-bottom: 8px; }
+fieldset.addr .field { margin-bottom: 10px; }
+.addr-row { display: grid; grid-template-columns: 1.4fr 1fr; gap: 10px; }
