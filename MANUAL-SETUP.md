@@ -1,0 +1,64 @@
+# What you need to do by hand
+
+The code side is done. These steps need your accounts, your DNS or your phone, so they can't be done from the code. Go roughly in this order. Tick them off as you go.
+
+## 1. Put the site online (once)
+
+- [ ] On the Mac, in `~/Websites/3dprints.resalehavoc.com`, run `npm run setup-tunnel` and log in to Cloudflare in the browser window it opens (pick resalehavoc.com).
+- [ ] Open https://3dshop.resalehavoc.com and check it loads.
+- [ ] Admin → Settings → General: **Public URL** = `https://3dshop.resalehavoc.com`. While there, fill in **Business address**, **Contact email** and **Contact phone**: they go on invoices, packing slips and emails.
+
+## 2. Lock the admin down
+
+- [ ] Admin → Account & users → **Two-step login** → Turn on. Scan the QR code with an authenticator app (iPhone Passwords, Google Authenticator, 1Password…), type the code, then **save the 8 recovery codes** somewhere safe. Do the same for every other admin.
+- [ ] Cloudflare Access (free, adds an email PIN in front of the admin):
+  1. Cloudflare dashboard → **Zero Trust** (pick the free plan if asked) → **Access → Applications → Add an application → Self-hosted**.
+  2. Name: `Shop admin`. Add two public hostnames: domain `3dshop.resalehavoc.com`, path `admin`; and domain `3dshop.resalehavoc.com`, path `api/admin`.
+  3. Policy: Action **Allow**, Include → **Emails** → your email address. Login method: **One-time PIN**.
+  4. Save, then open https://3dshop.resalehavoc.com/admin in a private window: Cloudflare should ask for your email first.
+  - Do **not** protect `/api/stripe/webhook` or the whole site, or Stripe and customers will be blocked. On the Mac, http://localhost:3000/admin skips Access.
+
+## 3. Stripe
+
+- [ ] Stripe dashboard → Developers → API keys → copy the **Secret key** into Admin → Settings → Payments (Stripe), turn on **Stripe enabled**, save. (Try test mode first with `sk_test_…` and card 4242 4242 4242 4242.)
+- [ ] Developers → Webhooks → Add endpoint `https://3dshop.resalehavoc.com/api/stripe/webhook` with the events `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.expired`, `charge.refunded`. Copy its signing secret (`whsec_…`) into **Webhook signing secret**.
+- [ ] Settings → Payments → Payment methods in Stripe: turn on **Apple Pay** and **Google Pay** (and Link if you like). Nothing changes in the shop: Stripe's own checkout page shows them to customers whose device supports them.
+- [ ] When ready, switch to the live key (`sk_live_…`) and make a live webhook too (live and test webhooks are separate).
+
+## 4. Email
+
+- [ ] Pick an email sending service (for example Fastmail, Google Workspace, Zoho, Resend, Postmark, Brevo). Put its SMTP host, port, username and password in Admin → Settings → Email notifications, set **From address** to an address on resalehavoc.com, and press **Send test email**.
+- [ ] So emails don't land in spam: the service gives you DNS records (SPF, DKIM, sometimes a return-path CNAME). Add each one in Cloudflare → resalehavoc.com → DNS → Records, exactly as given (set CNAMEs to **DNS only**, grey cloud). Add a DMARC record too if you don't have one: type TXT, name `_dmarc`, content `v=DMARC1; p=none; rua=mailto:you@yourdomain`. Use the service's "verify" button afterwards.
+- [ ] In Email notifications, choose which emails you want: new orders, low stock, quote requests, new reviews.
+
+## 5. Shop details
+
+- [ ] Each product: fill in **Weight (grams)** so shipping is priced right.
+- [ ] Settings → Shipping: set **Packaging grams**, and for each delivery option **Included kg**, **Price per extra kg** and **Max kg** (0 = no limit). Check prices in the cart with a heavy and a light order.
+- [ ] Settings → Keychains → **Weight grams** (about 8 g for a standard one; weigh a real one).
+- [ ] Settings → Shop → **Low stock threshold** and stock numbers on products.
+- [ ] Settings → Gift cards: check the amounts and the wording, or turn them off. Many US states require gift cards not to expire within 5 years, so leave **Valid months** at 0 unless you know your rules.
+- [ ] Settings → Orders → **Invoice note** (e.g. thank you, return policy, tax ID if you have one).
+- [ ] Add real photos to the galleries and real customer reviews on the home page (the sample review was removed). Product reviews will now come in through the Inbox.
+- [ ] Read Settings → Terms & policies and make them match how you actually work (returns, shipping times, privacy).
+
+## 6. Search and stats
+
+- [ ] Google Search Console (search.google.com/search-console): add the property `https://3dshop.resalehavoc.com` (or the whole domain with a DNS TXT record in Cloudflare), then under **Sitemaps** submit `https://3dshop.resalehavoc.com/sitemap.xml`. Bing Webmaster Tools can import it from Google.
+- [ ] Cloudflare Web Analytics (optional, no cookie banner needed): Cloudflare → Analytics & Logs → Web Analytics → Add a site → `3dshop.resalehavoc.com` → choose the **manual JS snippet** and copy the token (32 letters and numbers from `"token": "…"`) into Admin → Settings → Search engines → Cloudflare analytics token. Don't also turn on Cloudflare's automatic setup, or visits count twice.
+
+## 7. Backups off the Mac
+
+- [ ] The shop makes a daily copy of its data in `data/backups/` on the Mac, which won't help if the Mac dies. Turn on **Time Machine** (System Settings → General → Time Machine) with an external drive, or put a copy of the `data/` folder on iCloud Drive / another computer every so often.
+- [ ] Every few weeks: Admin → Settings → **Download backup** and keep the file somewhere else.
+
+## 8. After the first update
+
+- [ ] The auto-updater installs the new picture tool (`sharp`) on its own. Check that product pictures still show; if `data/logs` shows a sharp error, run `npm install` in the site folder by hand. If it still fails, the site keeps working with the original pictures.
+- [ ] Place one test order of each kind (product, keychain, custom upload, gift card) in Stripe test mode, and check the emails, the order page, the Print queue and the invoice.
+
+## Not built (needs an account or a decision from you)
+
+- **Live carrier rates and shipping labels** (USPS/UPS through Shippo or EasyPost): needs an account and API key. Shipping is by weight with your own prices for now.
+- **Shipping zones** (different prices by state or country): tell me your zones and prices if you want them.
+- **Sales tax by state** (Stripe Tax): needs to be turned on and set up in Stripe first; the shop uses one tax rate for now.

@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gift cards</title>
+  <link rel="stylesheet" href="/css/site.css">
+</head>
+<body>
+  <main>
+    <div class="page-head">
+      <div class="eyebrow">🎁 The perfect gift</div>
+      <h1 id="title">Gift cards</h1>
+      <p id="intro"></p>
+    </div>
+    <div class="quote-layout">
+      <section class="card gift-preview" aria-hidden="true">
+        <div class="gift-card-art">
+          <div class="gc-site" id="gc-site"></div>
+          <div class="gc-amount" id="gc-amount"></div>
+          <div class="gc-to" id="gc-to"></div>
+          <div class="gc-msg" id="gc-msg"></div>
+          <div class="gc-code">XXXX-XXXX-XXXX</div>
+        </div>
+        <p class="muted" style="margin-top:14px">The code is emailed as soon as payment goes through. It works on anything in the shop, and anything left over stays on the card.</p>
+      </section>
+      <form class="card" id="gc-form" novalidate>
+        <h2 style="font-size:1.35rem">Choose an amount</h2>
+        <div class="chips" id="amounts" role="radiogroup" aria-label="Amount" style="margin-bottom:16px"></div>
+        <div class="field hidden" id="custom-field">
+          <label for="custom">Other amount</label>
+          <input id="custom" type="number" inputmode="decimal" step="1">
+          <div class="muted" id="custom-hint" style="font-size:.85rem"></div>
+        </div>
+        <div class="field"><label for="to-name">Recipient's name</label><input id="to-name" maxlength="100" autocomplete="off"></div>
+        <div class="field">
+          <label for="to-email">Recipient's email <span class="muted">(optional)</span></label>
+          <input id="to-email" type="email" maxlength="200" autocomplete="off">
+          <div class="muted" style="font-size:.85rem">Leave empty to have it sent to you, so you can hand it over yourself.</div>
+        </div>
+        <div class="field"><label for="from-name">From</label><input id="from-name" maxlength="100" autocomplete="name"></div>
+        <div class="field"><label for="message">Message <span class="muted">(optional)</span></label><textarea id="message" rows="3" maxlength="500"></textarea></div>
+        <div class="form-msg error hidden" id="err" role="alert"></div>
+        <button class="btn" id="add" type="submit">Add to cart</button>
+      </form>
+    </div>
+  </main>
+  <script type="module">
+    import { initPage, esc, money, addToCart, toast, $ } from '/js/common.js';
+    const s = await initPage('giftcard');
+    const g = s?.giftCards;
+    if (s && (!g.enabled || !s.store.enabled)) {
+      $('main').innerHTML = '<div class="empty" style="margin-top:30px"><div class="big-icon">🎁</div><h2>Gift cards are not available right now</h2><p>Please check back soon.</p></div>';
+    } else if (s) {
+      $('#title').textContent = g.title;
+      $('#intro').textContent = g.intro;
+      $('#gc-site').textContent = s.general.siteName;
+      document.title = `${g.title} · ${s.general.siteName}`;
+      const amounts = (g.amounts || []).map(Number).filter((a) => a > 0);
+      let chosen = amounts[0] ?? null;
+      const chips = amounts.map((a) => `<button type="button" role="radio" data-a="${a}">${esc(money(a, s))}</button>`);
+      if (g.allowCustomAmount) chips.push('<button type="button" role="radio" data-a="custom">Other</button>');
+      $('#amounts').innerHTML = chips.join('');
+      const custom = $('#custom');
+      custom.min = g.minAmount; custom.max = g.maxAmount;
+      $('#custom-hint').textContent = `${money(g.minAmount, s)} to ${money(g.maxAmount, s)}`;
+      if (chosen === null && g.allowCustomAmount) chosen = 'custom';
+
+      function amount() { return chosen === 'custom' ? Math.round(Number(custom.value) * 100) / 100 : chosen; }
+      function paint() {
+        for (const b of $('#amounts').children) {
+          const on = String(chosen) === b.dataset.a;
+          b.classList.toggle('on', on); b.setAttribute('aria-checked', on);
+        }
+        $('#custom-field').classList.toggle('hidden', chosen !== 'custom');
+        const a = amount();
+        $('#gc-amount').textContent = a > 0 ? money(a, s) : '';
+        const to = $('#to-name').value.trim();
+        $('#gc-to').textContent = to ? `For ${to}` : '';
+        $('#gc-msg').textContent = $('#message').value.trim();
+      }
+      $('#amounts').addEventListener('click', (e) => {
+        const b = e.target.closest('[data-a]'); if (!b) return;
+        chosen = b.dataset.a === 'custom' ? 'custom' : Number(b.dataset.a);
+        paint();
+        if (chosen === 'custom') custom.focus();
+      });
+      for (const el of ['#custom', '#to-name', '#message']) $(el).addEventListener('input', paint);
+      paint();
+
+      $('#gc-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const err = $('#err');
+        const a = amount();
+        const email = $('#to-email').value.trim();
+        let msg = '';
+        if (!(a > 0) || (chosen === 'custom' && (a < g.minAmount || a > g.maxAmount))) msg = `Choose an amount from ${money(g.minAmount, s)} to ${money(g.maxAmount, s)}.`;
+        else if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) msg = "Check the recipient's email address.";
+        err.textContent = msg; err.classList.toggle('hidden', !msg);
+        if (msg) return;
+        addToCart({
+          type: 'giftcard', amount: a, quantity: 1,
+          recipientName: $('#to-name').value.trim(), recipientEmail: email,
+          fromName: $('#from-name').value.trim(), message: $('#message').value.trim(),
+        });
+        toast(`Added a ${money(a, s)} gift card to your cart`);
+        $('#add').textContent = 'Added! Add another?';
+        setTimeout(() => { $('#add').textContent = 'Add to cart'; }, 2500);
+      });
+    }
+  </script>
+</body>
+</html>

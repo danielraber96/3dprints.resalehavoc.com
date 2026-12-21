@@ -8,6 +8,19 @@ export function esc(s) {
 }
 
 // Only allow http(s) and site-relative links in places admins type URLs.
+// A smaller copy of an uploaded picture (made by the server as WebP).
+// Pictures from other websites are used as they are.
+export function sized(url, w) {
+  return /^\/media\/[\w-]+\.(jpe?g|png|webp|avif)$/i.test(url || '') ? `${url}?w=${w}` : url;
+}
+// src + srcset for sharp pictures on high-resolution screens.
+export function imgAttrs(url, w) {
+  const u = safeUrl(url);
+  if (!u) return 'src=""';
+  if (sized(u, w) === u) return `src="${esc(u)}"`;
+  return `src="${esc(sized(u, w))}" srcset="${esc(sized(u, w))} 1x, ${esc(sized(u, w * 2))} 2x"`;
+}
+
 export function safeUrl(u) {
   const s = String(u || '').trim();
   return /^(https?:\/\/|\/)/i.test(s) ? s : '';
@@ -168,14 +181,16 @@ function header(s, active) {
   const a = s.announcement;
   const link = (href, label, key) => `<a href="${href}" class="${key === active ? 'active' : ''}">${esc(label)}</a>`;
   const keychains = s.keychains?.enabled;
+  const gifts = s.giftCards?.enabled;
   const items = [];
-  // Keychains sit in a menu under the shop, next to the ready-made products.
-  if (s.store.enabled && keychains) {
+  // Keychains and gift cards sit in a menu under the shop, next to the ready-made products.
+  if (s.store.enabled && (keychains || gifts)) {
     items.push(`<div class="nav-group" id="nav-products">
-      <button type="button" class="nav-group-btn ${['shop', 'keychain'].includes(active) ? 'active' : ''}" aria-expanded="false" aria-haspopup="true" aria-controls="nav-products-menu">${esc(s.store.title)} <span class="caret" aria-hidden="true">▾</span></button>
+      <button type="button" class="nav-group-btn ${['shop', 'keychain', 'giftcard'].includes(active) ? 'active' : ''}" aria-expanded="false" aria-haspopup="true" aria-controls="nav-products-menu">${esc(s.store.title)} <span class="caret" aria-hidden="true">▾</span></button>
       <div class="nav-menu" id="nav-products-menu">
         <a href="/#shop" class="${active === 'shop' ? 'active' : ''}"><span aria-hidden="true">🖨️</span> ${esc(s.home.shopTitle || 'Ready-made prints')}</a>
-        <a href="/keychain" class="${active === 'keychain' ? 'active' : ''}"><span aria-hidden="true">🔑</span> ${esc(s.keychains.title)}</a>
+        ${keychains ? `<a href="/keychain" class="${active === 'keychain' ? 'active' : ''}"><span aria-hidden="true">🔑</span> ${esc(s.keychains.title)}</a>` : ''}
+        ${gifts ? `<a href="/gift-card" class="${active === 'giftcard' ? 'active' : ''}"><span aria-hidden="true">🎁</span> ${esc(s.giftCards.title)}</a>` : ''}
       </div>
     </div>`);
   } else if (s.store.enabled) {
@@ -189,7 +204,7 @@ function header(s, active) {
   return `
     ${a.enabled ? `<div class="announcement" style="background:${esc(a.backgroundColor)};color:${esc(a.textColor)}">${esc(a.text)}</div>` : ''}
     <header class="site-header"><div class="inner">
-      <a class="brand" href="/">${logo ? `<img src="${esc(logo)}" alt="">` : `<span class="mark" aria-hidden="true">${initial}</span>`}<span>${esc(s.general.siteName)}</span></a>
+      <a class="brand" href="/">${logo ? `<img ${imgAttrs(logo, 160)} alt="">` : `<span class="mark" aria-hidden="true">${initial}</span>`}<span>${esc(s.general.siteName)}</span></a>
       <button class="nav-toggle" id="nav-toggle" aria-expanded="false" aria-controls="site-nav">Menu</button>
       <nav class="site-nav" id="site-nav">
         ${items.join('')}
@@ -222,6 +237,7 @@ function footer(s) {
         ${s.store.enabled ? `<li><a href="/#shop">${esc(s.store.title)}</a></li>` : ''}
         ${s.quoting.enabled ? `<li><a href="/quote">${esc(s.quoting.title)}</a></li>` : ''}
         ${s.keychains?.enabled ? `<li><a href="/keychain">${esc(s.keychains.title)}</a></li>` : ''}
+        ${s.giftCards?.enabled ? `<li><a href="/gift-card">${esc(s.giftCards.title)}</a></li>` : ''}
         <li><a href="/cart">Cart</a></li>
       </ul>
     </div>
@@ -242,7 +258,7 @@ function footer(s) {
 export function galleryHtml(items) {
   const ok = (items || []).filter((g) => safeUrl(g.imageUrl));
   if (!ok.length) return '';
-  return `<div class="gallery">${ok.map((g) => `<figure><button type="button" data-full="${esc(safeUrl(g.imageUrl))}" data-caption="${esc(g.caption || '')}" aria-label="View photo${g.caption ? `: ${esc(g.caption)}` : ''}"><img src="${esc(safeUrl(g.imageUrl))}" alt="${esc(g.caption || '')}" loading="lazy"></button>${g.caption ? `<figcaption>${esc(g.caption)}</figcaption>` : ''}</figure>`).join('')}</div>`;
+  return `<div class="gallery">${ok.map((g) => `<figure><button type="button" data-full="${esc(sized(safeUrl(g.imageUrl), 1600))}" data-caption="${esc(g.caption || '')}" aria-label="View photo${g.caption ? `: ${esc(g.caption)}` : ''}"><img ${imgAttrs(g.imageUrl, 320)} alt="${esc(g.caption || '')}" loading="lazy"></button>${g.caption ? `<figcaption>${esc(g.caption)}</figcaption>` : ''}</figure>`).join('')}</div>`;
 }
 
 export function wireGalleries(root = document) {

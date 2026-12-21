@@ -42,3 +42,24 @@ test('discounts come off before the minimum order and tax, never below zero', ()
   t = orderTotals(s, [20], ship, { code: 'A', type: 'amount', value: 10 });
   assert.strictEqual(t.minimumAdjustment, 5);
 });
+
+test('shipping is priced by parcel weight', () => {
+  const { shippingOptions } = require('../lib/quote');
+  const s = structuredClone(DEFAULT_SETTINGS);
+  s.shipping.packagingGrams = 200;
+  s.shipping.options = [
+    { id: 'std', name: 'Standard', price: 5, includedKg: 1, pricePerExtraKg: 2, maxKg: 0, estimatedDays: '', enabled: true },
+    { id: 'env', name: 'Envelope', price: 2, includedKg: 0.5, pricePerExtraKg: 0, maxKg: 0.5, estimatedDays: '', enabled: true },
+  ];
+  const price = (g, id) => shippingOptions(s, g).find((o) => o.id === id)?.price;
+  assert.strictEqual(price(100, 'std'), 5);
+  assert.strictEqual(price(100, 'env'), 2);
+  assert.strictEqual(price(800, 'std'), 5, '1.0 kg with packaging');
+  assert.strictEqual(price(900, 'std'), 7, '1.1 kg: one extra kg');
+  assert.strictEqual(price(2700, 'std'), 9, '2.9 kg: two extra kg');
+  assert.strictEqual(price(2900, 'std'), 11, '3.1 kg: three extra kg');
+  assert.strictEqual(price(900, 'env'), undefined, 'over the envelope limit');
+  // Old saved options without the weight fields keep their flat price.
+  s.shipping.options = [{ id: 'old', name: 'Old', price: 6.95, estimatedDays: '', enabled: true }];
+  assert.strictEqual(price(5000, 'old'), 6.95);
+});

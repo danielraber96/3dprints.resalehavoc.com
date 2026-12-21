@@ -61,6 +61,18 @@
               ${o.tracking ? `<div class="notice ok" style="margin-top:18px">🚚 Shipped${o.tracking.carrier ? ` with ${esc(o.tracking.carrier)}` : ''}. Tracking number: <strong>${esc(o.tracking.number)}</strong>
                 ${o.tracking.url ? `<div style="margin-top:10px"><a class="btn small" href="${esc(o.tracking.url)}" target="_blank" rel="noopener">Track the package</a></div>` : ''}</div>` : ''}
             </section>
+            ${o.reviewable.length ? `<section class="card" id="review-box">
+              <h2 style="font-size:1.2rem">How did we do?</h2>
+              <p class="muted" style="margin-top:-4px">A quick review helps other customers. It appears on the product page with your first name and last initial.</p>
+              ${o.reviewable.map((r) => r.reviewed ? `<p class="ok-text">✓ Thanks for reviewing ${esc(r.name)}!</p>` : `
+                <form class="review-form" data-product="${esc(r.productId)}">
+                  <div style="font-weight:800;margin-bottom:6px">${esc(r.name)}</div>
+                  <div class="star-input" role="radiogroup" aria-label="Rating">${[1, 2, 3, 4, 5].map((n) => `<label><input type="radio" name="rating-${esc(r.productId)}" value="${n}" ${n === 5 ? 'checked' : ''}><span aria-hidden="true">★</span><span class="sr-only">${n} star${n > 1 ? 's' : ''}</span></label>`).join('')}</div>
+                  <div class="field"><textarea rows="3" maxlength="2000" placeholder="What did you like? (optional)" aria-label="Your review"></textarea></div>
+                  <div class="form-msg"></div>
+                  <button class="btn small">Send review</button>
+                </form>`).join('')}
+            </section>` : ''}
             <section class="card">
               <h2 style="font-size:1.2rem">History</h2>
               <ol class="timeline">${o.history.slice().reverse().map((h) =>
@@ -69,13 +81,14 @@
           </div>
           <aside class="card">
             <h2 style="font-size:1.2rem">Items</h2>
-            ${o.items.map((i) => `<div class="order-line"><div><strong>${esc(i.title)}</strong>${i.quantity > 1 ? ` × ${i.quantity}` : ''}<div class="muted" style="font-size:.88rem">${esc(i.detail)}</div></div><div class="price">${money(i.lineTotal, s)}</div></div>`).join('')}
+            ${o.items.map((i) => `<div class="order-line"><div><strong>${esc(i.title)}</strong>${i.quantity > 1 ? ` × ${i.quantity}` : ''}<div class="muted" style="font-size:.88rem">${esc(i.detail)}</div>${i.codes ? `<div class="gift-codes">${i.codes.map((c) => `<code>${esc(c)}</code>`).join(' ')}</div>` : ''}</div><div class="price">${money(i.lineTotal, s)}</div></div>`).join('')}
             <div style="margin-top:12px">
               ${line('Subtotal', money(tt.subtotal, s))}
               ${tt.discount ? line(`Discount (${tt.discountCode})`, `−${money(tt.discount, s)}`, 'discount') : ''}
               ${tt.minimumAdjustment ? line('Minimum order', money(tt.minimumAdjustment, s)) : ''}
               ${line(tt.shippingName || 'Shipping', tt.shipping ? money(tt.shipping, s) : 'Free')}
               ${tt.tax ? line('Tax', money(tt.tax, s)) : ''}
+              ${tt.giftCard ? line(`Gift card (${tt.giftCardCode})`, `−${money(tt.giftCard, s)}`, 'discount') : ''}
               ${line('Total', money(tt.total, s), 'total')}
               ${o.payment.refunded ? line('Refunded', money(o.payment.refunded, s)) : ''}
             </div>
@@ -83,6 +96,18 @@
             <p class="muted" style="font-size:.88rem;margin-top:20px">Questions? Reply to your confirmation email${s.general.contactEmail ? ` or write to <a href="mailto:${esc(s.general.contactEmail)}">${esc(s.general.contactEmail)}</a>` : ''}.</p>
           </aside>
         </div>`;
+      document.querySelectorAll('.review-form').forEach((f) => f.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const btn = f.querySelector('button');
+        btn.disabled = true;
+        try {
+          await api(`/api/orders/${encodeURIComponent(id)}/reviews`, { method: 'POST', body: { t, productId: f.dataset.product, rating: Number(f.querySelector('input:checked').value), text: f.querySelector('textarea').value } });
+          f.outerHTML = '<p class="ok-text">✓ Thank you! Your review will appear once we check it.</p>';
+        } catch (err) {
+          f.querySelector('.form-msg').innerHTML = `<div class="notice error">${esc(err.message)}</div>`;
+          btn.disabled = false;
+        }
+      }));
       $('#pay')?.addEventListener('click', async (e) => {
         e.target.disabled = true;
         e.target.textContent = 'Opening the payment page…';

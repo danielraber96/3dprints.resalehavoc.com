@@ -46,6 +46,11 @@ function ask(rl, question, hidden = false) {
   if (existing) {
     existing.passwordHash = passwordHash;
     existing.sessionVersion += 1;
+    // Locked out usually means the phone is gone too: turn two-step off.
+    if (existing.totp) {
+      delete existing.totp;
+      console.log('Two-step login was turned off for this user. Turn it on again under Account & users.');
+    }
   } else {
     db.admins.push({ id: store.newId(8), username, passwordHash, sessionVersion: 1, createdAt: new Date().toISOString() });
   }

@@ -1,4 +1,4 @@
-import { api, esc, applyTheme, $ } from '/js/common.js';
+import { api, esc, applyTheme, sized, $ } from '/js/common.js';
 
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 let publicSettings = null;
@@ -51,16 +51,48 @@ async function showAuth(st) {
   $('#auth-submit').disabled = setup && !st.setupAllowedHere;
   $('#password').autocomplete = setup ? 'new-password' : 'current-password';
 
+  let needCode = false;
+  const codeMode = (on) => {
+    needCode = on;
+    $('#code-row').classList.toggle('hidden', !on);
+    // Hidden fields must not stay required, or the browser blocks the form.
+    for (const id of ['#username', '#password']) { $(id).closest('.field').classList.toggle('hidden', on); $(id).required = !on; }
+    $('#code').required = on;
+    $('#auth-submit').textContent = on ? 'Confirm' : 'Log in';
+    $('#auth-intro').textContent = on ? 'Two-step login is on. Open your authenticator app and type the 6-digit code for this shop.' : '';
+    if (on) $('#code').focus();
+  };
+  codeMode(false);
+  $('#auth-submit').textContent = setup ? 'Create account' : 'Log in';
+
   $('#auth-form').onsubmit = async (e) => {
     e.preventDefault();
     flash($('#auth-error'), '');
+    if (needCode) {
+      try {
+        const r = await api('/api/admin/login/code', { method: 'POST', body: { code: $('#code').value } });
+        $('#code').value = '';
+        codeMode(false);
+        if (r.recoveryLeft <= 2) alert(`You have ${r.recoveryLeft} recovery code${r.recoveryLeft === 1 ? '' : 's'} left. Make new ones under Account & users.`);
+        showApp();
+      } catch (err) {
+        flash($('#auth-error'), err.message, 'error');
+        if (/too long/.test(err.message)) codeMode(false);
+      }
+      return;
+    }
     const body = { username: $('#username').value.trim(), password: $('#password').value, setupCode: $('#setupcode').value };
     try {
       if (setup) {
         if (body.password !== $('#password2').value) throw new Error('The passwords do not match.');
         await api('/api/admin/setup', { method: 'POST', body });
       } else {
-        await api('/api/admin/login', { method: 'POST', body });
+        const r = await api('/api/admin/login', { method: 'POST', body });
+        if (r.needCode) {
+          $('#password').value = '';
+          codeMode(true);
+          return;
+        }
       }
       $('#password').value = '';
       $('#password2').value = '';
@@ -87,7 +119,7 @@ $('#logout').addEventListener('click', async () => {
 
 // ======================= tabs =======================
 
-const TABS = { dashboard: renderDashboard, orders: renderOrders, products: renderProducts, uploads: renderUploads, settings: renderSettings, account: renderAccount };
+const TABS = { dashboard: renderDashboard, orders: renderOrders, queue: renderQueue, inbox: renderInbox, products: renderProducts, giftcards: renderGiftCards, uploads: renderUploads, settings: renderSettings, account: renderAccount };
 let leaveGuard = null; // returns true if it's OK to leave the current tab
 
 function openTab(name) {
@@ -162,6 +194,8 @@ async function renderOrders() {
       <div class="panel" style="margin-top:20px">
         <div class="head"><h1 style="font-size:1.4rem">Order ${esc(o.number)}</h1>
           <a class="btn secondary small" href="${esc(o.orderUrl)}" target="_blank" rel="noopener" title="The page your customer sees (the link from their email)">Customer's order page ↗</a>
+          <a class="btn secondary small" href="/api/admin/orders/${encodeURIComponent(o.id)}/document?type=slip" target="_blank" rel="noopener">Packing slip</a>
+          <a class="btn secondary small" href="/api/admin/orders/${encodeURIComponent(o.id)}/document?type=invoice" target="_blank" rel="noopener">Invoice</a>
           <button class="btn danger small" id="od-delete">Delete order</button>
         </div>
         <div class="order-actions">
@@ -178,7 +212,7 @@ async function renderOrders() {
         <div class="pay-box">
           <h2 style="margin:0">Payment ${payBadge(o)}</h2>
           <div class="kv" style="margin-top:8px">
-            <div>Method</div><div>${o.payment.method === 'card' ? 'Card (Stripe)' : o.payment.method === 'none' ? 'Nothing to pay' : 'Pay later (invoice, cash…)'}</div>
+            <div>Method</div><div>${o.payment.method === 'card' ? 'Card (Stripe)' : o.payment.method === 'giftcard' ? 'Gift card' : o.payment.method === 'none' ? 'Nothing to pay' : 'Pay later (invoice, cash…)'}</div>
             ${o.payment.amount ? `<div>Paid</div><div>${fmtMoney(o.payment.amount)}${o.payment.paidAt ? ` on ${fmtDate(o.payment.paidAt)}` : ''}</div>` : ''}
             ${o.payment.refunded ? `<div>Refunded</div><div>${fmtMoney(o.payment.refunded)}</div>` : ''}
           </div>
@@ -208,6 +242,7 @@ async function renderOrders() {
             <div class="kv">
               <div>Subtotal</div><div>${fmtMoney(t.subtotal)}</div>
               ${t.discount ? `<div>Discount (${esc(t.discountCode)})</div><div>−${fmtMoney(t.discount)}</div>` : ''}
+              ${t.giftCard ? `<div>Gift card (${esc(t.giftCardCode)})</div><div>−${fmtMoney(t.giftCard)}</div>` : ''}
               ${t.minimumAdjustment ? `<div>Minimum order adj.</div><div>${fmtMoney(t.minimumAdjustment)}</div>` : ''}
               <div>Shipping</div><div>${fmtMoney(t.shipping)}</div>
               ${t.tax ? `<div>Tax</div><div>${fmtMoney(t.tax)}</div>` : ''}
@@ -219,8 +254,12 @@ async function renderOrders() {
         </div>
         <h2 style="margin-top:20px">Items</h2>
         <div class="wrap-x"><table class="list"><thead><tr><th>Item</th><th>Details</th><th>Qty</th><th>Line total</th><th></th></tr></thead><tbody>
-          ${o.items.map((i, n) => i.type === 'keychain' ? `
-            <tr><td><strong>Keychain: "${esc(i.text)}"</strong><div class="muted" style="font-size:.85rem">Custom keychain</div></td>
+          ${o.items.map((i, n) => i.type === 'giftcard' ? `
+            <tr><td><strong>🎁 ${esc(i.recipientName ? `Gift card for ${i.recipientName}` : 'Gift card')}</strong><div class="muted" style="font-size:.85rem">${fmtMoney(i.amount)} each</div></td>
+              <td style="font-size:.88rem">${esc(i.recipientEmail || o.customer.email)}${i.message ? `<div class="muted">“${esc(i.message)}”</div>` : ''}</td>
+              <td>${i.quantity}</td><td>${fmtMoney(i.lineTotal)}</td>
+              <td>${i.codes?.length ? i.codes.map((c) => `<code>${esc(c)}</code>`).join('<br>') : '<span class="muted" style="font-size:.85rem">Code is made when paid</span>'}</td></tr>` : i.type === 'keychain' ? `
+            <tr><td><strong>Keychain: "${esc(i.text)}"</strong>${i.printed ? ' <span class="badge pay ok">Printed</span>' : ''}<div class="muted" style="font-size:.85rem">Custom keychain</div></td>
               <td style="font-size:.88rem">${esc([i.sizeName, i.fontName, i.shapeName, `${i.baseColor} base`, `${i.textColor} letters`].filter(Boolean).join(' · '))}${i.dims?.maxLengthMm ? `<div class="muted">Fits ${esc(String(i.dims.maxLengthMm))} × ${esc(String(i.dims.maxHeightMm))} mm${i.letterHeightMm ? `, letters ${esc(String(i.letterHeightMm))} mm tall` : ''}</div>`
                   : i.dims ? `<div class="muted">${esc(String(i.dims.letterHeightMm))} mm letters, up to ${esc(String(i.dims.maxTextWidthMm))} mm wide</div>` : ''}
                 <div class="muted">${fmtMoney(i.unitPrice)} each</div></td>
@@ -353,6 +392,195 @@ async function renderDashboard() {
   await draw();
 }
 
+// ======================= print queue =======================
+
+async function renderQueue() {
+  const v = $('#view');
+  let hideDone = sessionStorage.getItem('q_hide') !== '0';
+  async function draw() {
+    const rows = await call('/api/admin/queue');
+    const left = rows.filter((r) => !r.printed);
+    const shown = hideDone ? left : rows;
+    // Filament needed, by material and color, for what is left.
+    const need = new Map();
+    for (const r of left) {
+      const k = `${r.material || 'Unknown'}|${r.color || ''}`;
+      need.set(k, (need.get(k) || 0) + r.grams);
+    }
+    const hours = left.reduce((a, r) => a + (r.hours || 0), 0);
+    v.innerHTML = `
+      <div class="head"><h1>Print queue</h1>
+        <label class="check" style="margin:0;font-size:.95rem"><input type="checkbox" id="q-hide" ${hideDone ? 'checked' : ''}> Hide printed items</label></div>
+      <p class="help" style="margin-top:-6px">Items from orders that are ${esc((publicSettings?.orders?.printQueueStatuses || ['New', 'Reviewing', 'Printing']).join(', '))}, oldest first. Tick an item when it's printed. Change which statuses show under Settings &gt; Orders.</p>
+      <div class="stat-cards">
+        <div class="stat-card"><div class="k">Items to print</div><div class="v">${left.reduce((a, r) => a + r.quantity, 0)}</div></div>
+        <div class="stat-card"><div class="k">Estimated print time</div><div class="v">${hours ? `${hours.toFixed(1)} <small>h (custom prints)</small>` : '—'}</div></div>
+        <div class="stat-card"><div class="k">Filament needed</div><div class="v">${(left.reduce((a, r) => a + r.grams, 0) / 1000).toFixed(2)} <small>kg</small></div></div>
+      </div>
+      ${need.size ? `<div class="panel"><h2 style="margin-top:0">Filament by material and color</h2><div class="kv">${[...need].sort((a, b) => b[1] - a[1]).map(([k, g]) => { const [m, c] = k.split('|'); return `<div>${esc(m)}${c ? ` · ${esc(c)}` : ''}</div><div>${g ? `${g} g` : '<span class="muted">weight not set</span>'}</div>`; }).join('')}</div></div>` : ''}
+      <div class="wrap-x"><table class="list"><thead><tr><th>Printed</th><th>Order</th><th>Item</th><th>Material</th><th>Qty</th><th>Est.</th><th>Due</th><th></th></tr></thead><tbody>
+        ${shown.length ? shown.map((r) => `<tr class="${r.printed ? 'muted' : ''}">
+          <td><input type="checkbox" data-o="${esc(r.orderId)}" data-n="${r.n}" ${r.printed ? 'checked' : ''} aria-label="Printed"></td>
+          <td><strong>${esc(r.number)}</strong><div class="muted" style="font-size:.85rem">${esc(r.customer)} · ${esc(r.status)}</div></td>
+          <td>${esc(r.title)}${r.rush ? ' <span class="badge hot">RUSH</span>' : ''}<div class="muted" style="font-size:.85rem">${esc(r.detail)}</div></td>
+          <td>${esc(r.material)}<div class="muted" style="font-size:.85rem">${esc(r.color)}</div></td>
+          <td>${r.quantity}</td>
+          <td style="white-space:nowrap">${r.grams ? `${r.grams} g` : ''}${r.hours ? `<div class="muted" style="font-size:.85rem">${r.hours} h</div>` : ''}</td>
+          <td style="white-space:nowrap">${r.dueBy ? new Date(r.dueBy).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : ''}</td>
+          <td>${r.file ? `<a class="btn secondary small" href="${esc(r.file)}">File</a>` : ''}</td></tr>`).join('') : `<tr><td colspan="8" class="muted">${rows.length ? 'Everything is printed. 🎉' : 'Nothing to print right now.'}</td></tr>`}
+      </tbody></table></div>`;
+    $('#q-hide').addEventListener('change', (e) => { hideDone = e.target.checked; sessionStorage.setItem('q_hide', hideDone ? '1' : '0'); draw(); });
+    v.querySelectorAll('input[data-o]').forEach((cb) => cb.addEventListener('change', async () => {
+      try {
+        await call(`/api/admin/orders/${encodeURIComponent(cb.dataset.o)}/items/${cb.dataset.n}`, { method: 'PUT', body: { printed: cb.checked } });
+        draw();
+      } catch (err) { alert(err.message); }
+    }));
+  }
+  await draw();
+}
+
+// ======================= inbox =======================
+
+async function renderInbox() {
+  const v = $('#view');
+  let show = sessionStorage.getItem('inbox_show') || 'open';
+  async function draw() {
+    const { requests, reviews } = await call('/api/admin/inbox');
+    const reqs = requests.filter((r) => show === 'all' || r.status === 'open');
+    const pending = reviews.filter((r) => !r.approved);
+    const revs = show === 'all' ? reviews : pending;
+    const stars = (n) => `<span style="color:#e0a020">${'★'.repeat(n)}${'☆'.repeat(5 - n)}</span>`;
+    v.innerHTML = `
+      <div class="head"><h1>Inbox</h1>
+        <select id="ib-show" style="max-width:220px"><option value="open" ${show === 'open' ? 'selected' : ''}>Needs attention</option><option value="all" ${show === 'all' ? 'selected' : ''}>Everything</option></select></div>
+      <section class="panel"><h2 style="margin-top:0">Quote requests</h2>
+        ${reqs.length ? reqs.map((r) => `<div class="inbox-item" data-req="${esc(r.id)}">
+          <div class="inbox-head"><strong>${esc(r.name)}</strong> <a href="mailto:${esc(r.email)}?subject=${encodeURIComponent('Your quote request')}">${esc(r.email)}</a>
+            <span class="muted" style="font-size:.85rem">${fmtDate(r.createdAt)}</span> <span class="status-pill">${esc(r.status)}</span></div>
+          <p style="white-space:pre-line;margin:8px 0">${esc(r.message)}</p>
+          ${r.upload ? `<div class="muted" style="font-size:.9rem">📎 ${esc(r.upload.fileName)}${r.upload.sizeMm ? ` · ${r.upload.sizeMm.map((n) => Math.round(n)).join(' × ')} mm` : ''}${r.quote ? ` · instant price ${fmtMoney(r.quote.lineTotal)} (${esc(r.quote.options.materialName)}, ${esc(r.quote.options.color)}, ×${r.quote.options.quantity})${r.quote.fits ? '' : ' · too big for the printer'}` : ''}
+            ${r.fileUrl ? ` <a href="${esc(r.fileUrl)}">Download</a>` : ' (file deleted)'}</div>` : ''}
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+            <a class="btn small" href="mailto:${esc(r.email)}?subject=${encodeURIComponent('Your quote request')}&body=${encodeURIComponent(`Hi ${r.name.split(' ')[0]},\n\nThanks for your request:\n> ${r.message.replace(/\n/g, '\n> ')}\n\n`)}">Reply by email</a>
+            ${r.status !== 'replied' ? '<button class="btn secondary small" data-set="replied">Mark replied</button>' : ''}
+            ${r.status !== 'closed' ? '<button class="btn secondary small" data-set="closed">Close</button>' : '<button class="btn secondary small" data-set="open">Reopen</button>'}
+            <button class="btn danger small" data-delreq>Delete</button>
+          </div></div>`).join('') : '<p class="muted">No open requests.</p>'}
+      </section>
+      <section class="panel"><h2 style="margin-top:0">Product reviews ${pending.length ? `<span class="badge pay warn">${pending.length} to check</span>` : ''}</h2>
+        <p class="help">Only customers with an order can leave a review. A review shows on the product page once you approve it.</p>
+        ${revs.length ? revs.map((r) => `<div class="inbox-item" data-rev="${esc(r.id)}">
+          <div class="inbox-head">${stars(r.rating)} <strong>${esc(r.productName)}</strong> <span class="muted" style="font-size:.85rem">${esc(r.name)} · order ${esc(r.orderNumber)} · ${fmtDate(r.createdAt)}</span>
+            ${r.approved ? '<span class="badge pay ok">Shown</span>' : '<span class="badge pay warn">Waiting</span>'}</div>
+          ${r.text ? `<p style="white-space:pre-line;margin:8px 0">${esc(r.text)}</p>` : '<p class="muted">(No text, just stars.)</p>'}
+          <div class="field" style="margin:6px 0"><label>Public reply (optional)</label><textarea rows="2" data-reply>${esc(r.reply || '')}</textarea></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            ${r.approved ? '<button class="btn secondary small" data-approve="0">Hide</button>' : '<button class="btn small" data-approve="1">Approve and show</button>'}
+            <button class="btn secondary small" data-savereply>Save reply</button>
+            <button class="btn danger small" data-delrev>Delete</button>
+          </div></div>`).join('') : '<p class="muted">No reviews to check.</p>'}
+      </section>`;
+    $('#ib-show').addEventListener('change', (e) => { show = e.target.value; sessionStorage.setItem('inbox_show', show); draw(); });
+  }
+  v.addEventListener('click', async (e) => {
+    const t = e.target;
+    const reqEl = t.closest('[data-req]');
+    const revEl = t.closest('[data-rev]');
+    try {
+      if (reqEl && t.dataset.set) await call(`/api/admin/requests/${reqEl.dataset.req}`, { method: 'PUT', body: { status: t.dataset.set } });
+      else if (reqEl && t.hasAttribute('data-delreq')) { if (!confirm('Delete this request?')) return; await call(`/api/admin/requests/${reqEl.dataset.req}`, { method: 'DELETE' }); }
+      else if (revEl && t.dataset.approve) await call(`/api/admin/reviews/${revEl.dataset.rev}`, { method: 'PUT', body: { approved: t.dataset.approve === '1', reply: revEl.querySelector('[data-reply]').value } });
+      else if (revEl && t.hasAttribute('data-savereply')) await call(`/api/admin/reviews/${revEl.dataset.rev}`, { method: 'PUT', body: { reply: revEl.querySelector('[data-reply]').value } });
+      else if (revEl && t.hasAttribute('data-delrev')) { if (!confirm('Delete this review?')) return; await call(`/api/admin/reviews/${revEl.dataset.rev}`, { method: 'DELETE' }); }
+      else return;
+      draw();
+    } catch (err) { alert(err.message); }
+  });
+  await draw();
+}
+
+// ======================= gift cards =======================
+
+async function renderGiftCards() {
+  const v = $('#view');
+  let find = '';
+  async function draw() {
+    const cards = await call('/api/admin/giftcards');
+    const q = find.trim().toUpperCase();
+    const list = [...cards].reverse().filter((c) => !q || c.code.includes(q) || `${c.recipientName} ${c.recipientEmail}`.toUpperCase().includes(q));
+    const out = cards.filter((c) => !c.disabled).reduce((a, c) => a + c.balance, 0);
+    v.innerHTML = `
+      <div class="head"><h1>Gift cards</h1><button class="btn" id="gc-new">Make a gift card</button></div>
+      <p class="help">Cards bought in the shop are made and emailed when the order is paid. You can also make one here, for a giveaway or to make up for a problem. Turn gift cards on or off under Settings › Gift cards.</p>
+      <div class="stat-cards"><div class="stat-card"><div class="k">Cards</div><div class="v">${cards.length}</div></div><div class="stat-card"><div class="k">Unspent balance</div><div class="v">${fmtMoney(out)}</div></div></div>
+      <div id="gc-done"></div>
+      <form class="panel hidden" id="gc-form">
+        <h2 style="margin-top:0">New gift card</h2>
+        <div class="row">
+          <div class="field"><label for="gf-amount">Amount</label><input id="gf-amount" type="number" min="1" step="0.01" required></div>
+          <div class="field"><label for="gf-months">Expires after (months, 0 = never)</label><input id="gf-months" type="number" min="0" step="1" value="0"></div>
+        </div>
+        <div class="row">
+          <div class="field"><label for="gf-name">Recipient's name</label><input id="gf-name" maxlength="100"></div>
+          <div class="field"><label for="gf-email">Recipient's email</label><input id="gf-email" type="email" maxlength="200"></div>
+        </div>
+        <div class="field"><label for="gf-from">From</label><input id="gf-from" maxlength="100"></div>
+        <div class="field"><label for="gf-msg">Message</label><textarea id="gf-msg" rows="2" maxlength="500"></textarea></div>
+        <label class="check field"><input type="checkbox" id="gf-send" checked> Email it to the recipient now</label>
+        <div id="gf-out"></div>
+        <div style="display:flex;gap:8px"><button class="btn" type="submit">Make it</button><button class="btn secondary" type="button" id="gf-cancel">Cancel</button></div>
+      </form>
+      <div class="field" style="max-width:320px"><label for="gc-find">Find</label><input id="gc-find" value="${esc(find)}" placeholder="Code, name or email"></div>
+      <div class="wrap-x"><table class="list"><thead><tr><th>Code</th><th>For</th><th>Balance</th><th>Made</th><th>Status</th><th></th></tr></thead><tbody>
+        ${list.length ? list.map((c) => {
+          const expired = c.expiresOn && c.expiresOn < new Date().toISOString().slice(0, 10);
+          return `<tr data-code="${esc(c.code)}">
+          <td><code>${esc(c.code)}</code>${c.uses.length ? `<details><summary class="muted" style="font-size:.85rem">${c.uses.length} use${c.uses.length === 1 ? '' : 's'}</summary>${c.uses.map((u) => `<div class="muted" style="font-size:.85rem">${fmtDate(u.at)} · ${u.orderNumber ? `order ${esc(u.orderNumber)} · ` : ''}${fmtMoney(u.amount)}${u.released ? ' (given back)' : ''}${u.note ? ` · ${esc(u.note)}` : ''}</div>`).join('')}</details>` : ''}</td>
+          <td>${esc(c.recipientName || '')}${c.recipientEmail ? `<div class="muted" style="font-size:.85rem">${esc(c.recipientEmail)}</div>` : ''}</td>
+          <td><strong>${fmtMoney(c.balance)}</strong><div class="muted" style="font-size:.85rem">of ${fmtMoney(c.initial)}</div></td>
+          <td>${fmtDate(c.createdAt)}<div class="muted" style="font-size:.85rem">${c.source === 'order' ? 'Bought in shop' : 'Made by admin'}${c.expiresOn ? ` · expires ${esc(c.expiresOn)}` : ''}</div></td>
+          <td>${c.disabled ? '<span class="badge pay bad">Turned off</span>' : expired ? '<span class="badge pay warn">Expired</span>' : c.balance > 0 ? '<span class="badge pay ok">Active</span>' : '<span class="badge">Used up</span>'}${c.sentAt ? `<div class="muted" style="font-size:.85rem">Emailed ${fmtDate(c.sentAt)}</div>` : ''}</td>
+          <td style="white-space:nowrap">
+            ${c.recipientEmail ? '<button class="btn secondary small" data-act="send">Email it</button>' : ''}
+            <button class="btn secondary small" data-act="balance">Set balance</button>
+            <button class="btn ${c.disabled ? 'secondary' : 'danger'} small" data-act="toggle">${c.disabled ? 'Turn on' : 'Turn off'}</button>
+          </td></tr>`;
+        }).join('') : '<tr><td colspan="6" class="muted">No gift cards yet.</td></tr>'}
+      </tbody></table></div>`;
+    $('#gc-find').addEventListener('change', (e) => { find = e.target.value; draw(); });
+    $('#gc-new').addEventListener('click', () => { $('#gc-form').classList.remove('hidden'); $('#gf-amount').focus(); });
+    $('#gf-cancel').addEventListener('click', () => $('#gc-form').classList.add('hidden'));
+    $('#gc-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        const card = await call('/api/admin/giftcards', { method: 'POST', body: {
+          amount: $('#gf-amount').value, validMonths: $('#gf-months').value, recipientName: $('#gf-name').value,
+          recipientEmail: $('#gf-email').value, fromName: $('#gf-from').value, message: $('#gf-msg').value, send: $('#gf-send').checked,
+        } });
+        await draw();
+        flash($('#gc-done'), `Made gift card ${card.code}.`);
+      } catch (err) { flash($('#gf-out'), err.message, 'error'); }
+    });
+  }
+  v.addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-act]');
+    const code = btn?.closest('[data-code]')?.dataset.code;
+    if (!code) return;
+    try {
+      if (btn.dataset.act === 'send') { await call(`/api/admin/giftcards/${code}/send`, { method: 'POST' }); alert('Sent.'); }
+      else if (btn.dataset.act === 'toggle') await call(`/api/admin/giftcards/${code}`, { method: 'PUT', body: { disabled: btn.textContent.trim() === 'Turn off' } });
+      else if (btn.dataset.act === 'balance') {
+        const b = prompt(`New balance for ${code}:`);
+        if (b == null || b.trim() === '') return;
+        await call(`/api/admin/giftcards/${code}`, { method: 'PUT', body: { balance: Number(b) } });
+      }
+      draw();
+    } catch (err) { alert(err.message); }
+  });
+  await draw();
+}
+
 // ======================= products =======================
 
 async function renderProducts() {
@@ -367,7 +595,7 @@ async function renderProducts() {
     const sorted = [...products].sort((a, b) => (a.sortOrder - b.sortOrder) || a.name.localeCompare(b.name));
     $('#p-rows').innerHTML = sorted.length ? sorted.map((p) => `
       <tr class="click" data-id="${p.id}">
-        <td>${p.images[0] ? `<img src="${esc(p.images[0])}" alt="">` : ''}</td>
+        <td>${p.images[0] ? `<img src="${esc(sized(p.images[0], 160))}" alt="">` : ''}</td>
         <td><strong>${esc(p.name)}</strong>${p.featured ? ' <span class="badge hot">Featured</span>' : ''}${p.model ? ' <span class="badge">3D</span>' : ''}</td>
         <td>${esc(p.category)}</td>
         <td>${fmtMoney(p.price)}</td>
@@ -400,6 +628,7 @@ async function renderProducts() {
           ${f('pf-sort', 'Sort order (lower shows first)', p.sortOrder, 'number', 'step="1"')}
           ${f('pf-material', 'Material', p.material)}
           ${f('pf-dimensions', 'Size / dimensions', p.dimensions)}
+          ${f('pf-weight', 'Weight in grams (for shipping)', p.weightGrams ?? 0, 'number', 'step="1" min="0"')}
         </div>
         ${f('pf-colors', 'Colors customers can pick (comma separated)', p.colors)}
         <div class="field"><label for="pf-desc">Description</label><textarea id="pf-desc" rows="5">${esc(p.description)}</textarea></div>
@@ -460,7 +689,7 @@ async function renderProducts() {
     });
 
     const drawImages = () => {
-      $('#pf-images').innerHTML = p.images.map((u, i) => `<div class="img"><img src="${esc(u)}" alt="" title="Click to make main photo" data-main="${i}"><button type="button" data-del="${i}" title="Remove">×</button></div>`).join('');
+      $('#pf-images').innerHTML = p.images.map((u, i) => `<div class="img"><img src="${esc(sized(u, 160))}" alt="" title="Click to make main photo" data-main="${i}"><button type="button" data-del="${i}" title="Remove">×</button></div>`).join('');
     };
     drawImages();
     $('#pf-images').addEventListener('click', (e) => {
@@ -495,7 +724,7 @@ async function renderProducts() {
       const body = {
         name: $('#pf-name').value, category: $('#pf-category').value, price: $('#pf-price').value,
         compareAtPrice: $('#pf-compare').value, stock: $('#pf-stock').value, sortOrder: $('#pf-sort').value,
-        material: $('#pf-material').value, dimensions: $('#pf-dimensions').value, colors: $('#pf-colors').value,
+        material: $('#pf-material').value, dimensions: $('#pf-dimensions').value, weightGrams: $('#pf-weight').value, colors: $('#pf-colors').value,
         description: $('#pf-desc').value, images: p.images, model: p.model || null, active: $('#pf-active').checked, featured: $('#pf-featured').checked,
       };
       try {
@@ -603,10 +832,23 @@ async function renderAccount() {
       <p class="muted" style="font-size:.85rem">Saving logs you out on your other devices.</p>
     </form>
 
+    <div class="panel" id="tfa" style="max-width:520px">
+      <h2>Two-step login ${st.twoStep ? '<span class="badge pay ok">On</span>' : '<span class="badge pay warn">Off</span>'}</h2>
+      <p class="muted" style="font-size:.92rem">${st.twoStep
+        ? `After your password, you also type a code from the authenticator app on your phone. You have ${st.recoveryLeft} recovery code${st.recoveryLeft === 1 ? '' : 's'} left.`
+        : 'Recommended now that the shop is on the internet. After your password, you also type a 6-digit code from an app on your phone (Google Authenticator, 1Password, Authy, or the iPhone Passwords app), so a stolen password alone is not enough.'}</p>
+      <div class="field"><label for="tfa-pass">Current password</label><input id="tfa-pass" type="password" autocomplete="current-password"></div>
+      ${st.twoStep
+        ? '<button type="button" class="btn secondary" id="tfa-codes">Make new recovery codes</button> <button type="button" class="btn danger" id="tfa-off">Turn off</button>'
+        : '<button type="button" class="btn" id="tfa-start">Turn on two-step login</button>'}
+      <div id="tfa-step"></div>
+      <div id="tfa-msg"></div>
+    </div>
+
     <div class="panel" style="max-width:720px">
       <h2>Admin users</h2>
       <p class="muted" style="font-size:.9rem">Everyone here can log in to this admin area and change anything, including other users.</p>
-      <table class="list"><thead><tr><th>Username</th><th>Added</th><th></th></tr></thead><tbody id="u-rows"></tbody></table>
+      <table class="list"><thead><tr><th>Username</th><th>Added</th><th>Login</th><th></th></tr></thead><tbody id="u-rows"></tbody></table>
       <div id="u-msg"></div>
       <form id="u-add" style="margin-top:18px">
         <h3 style="font-size:1rem">Add a user</h3>
@@ -625,7 +867,9 @@ async function renderAccount() {
       <tr>
         <td><strong>${esc(u.username)}</strong>${u.you ? ' <span class="badge">you</span>' : ''}</td>
         <td>${u.createdAt ? fmtDate(u.createdAt) : '<span class="muted">—</span>'}</td>
+        <td>${u.twoStep ? '<span class="badge pay ok">Two-step on</span>' : '<span class="muted" style="font-size:.85rem">Password only</span>'}</td>
         <td style="text-align:right;white-space:nowrap">${u.you ? '' : `
+          ${u.twoStep ? `<button class="btn secondary small" data-tfaoff="${u.id}" title="For a user who lost their phone and recovery codes">Turn off two-step</button>` : ''}
           <button class="btn secondary small" data-reset="${u.id}">Set new password</button>
           <button class="btn danger small" data-del="${u.id}">Remove</button>`}</td>
       </tr>`).join('');
@@ -633,11 +877,17 @@ async function renderAccount() {
   drawUsers();
 
   $('#u-rows').addEventListener('click', async (e) => {
-    const { reset, del } = e.target.dataset;
-    const u = users.find((x) => x.id === (reset || del));
+    const { reset, del, tfaoff } = e.target.dataset;
+    const u = users.find((x) => x.id === (reset || del || tfaoff));
     if (!u) return;
     try {
-      if (del) {
+      if (tfaoff) {
+        if (!confirm(`Turn off two-step login for ${u.username}? They can log in with just their password until they turn it on again.`)) return;
+        await call(`/api/admin/users/${u.id}/2fa-off`, { method: 'POST' });
+        u.twoStep = false;
+        drawUsers();
+        flash($('#u-msg'), `Two-step login turned off for ${u.username}.`);
+      } else if (del) {
         if (!confirm(`Remove ${u.username}? They will no longer be able to log in.`)) return;
         await call(`/api/admin/users/${u.id}`, { method: 'DELETE' });
         users.splice(users.indexOf(u), 1);
@@ -673,6 +923,46 @@ async function renderAccount() {
       flash($('#acc-msg'), 'Saved.');
     } catch (err) { flash($('#acc-msg'), err.message, 'error'); }
   });
+
+  const showCodes = (codes, intro) => {
+    $('#tfa-step').innerHTML = `<div class="notice info" style="margin-top:14px"><p style="margin:0 0 8px">${esc(intro)}</p>
+      <pre class="recovery-codes">${codes.map(esc).join('\n')}</pre>
+      <p style="margin:8px 0 0;font-size:.9rem">Each code works once. Keep them somewhere safe, away from your phone (printed, or in a password manager).</p>
+      <button type="button" class="btn secondary small" id="tfa-copy" style="margin-top:8px">Copy codes</button> <button type="button" class="btn small" id="tfa-done" style="margin-top:8px">I saved them</button></div>`;
+    $('#tfa-copy').onclick = () => navigator.clipboard?.writeText(codes.join('\n'));
+    $('#tfa-done').onclick = () => openTab('account');
+  };
+  $('#tfa-start')?.addEventListener('click', async () => {
+    try {
+      const r = await call('/api/admin/2fa/start', { method: 'POST', body: { currentPassword: $('#tfa-pass').value } });
+      $('#tfa-step').innerHTML = `<ol class="tfa-steps">
+        <li>Open your authenticator app and add an account by scanning this code:<div class="qr">${r.qrSvg}</div>
+          <span class="muted" style="font-size:.85rem">Can't scan? Type this key instead: <code>${esc(r.secret.match(/.{1,4}/g).join(' '))}</code></span></li>
+        <li><label for="tfa-code">Type the 6-digit code the app shows</label>
+          <div class="inline-input" style="max-width:280px"><input id="tfa-code" inputmode="numeric" autocomplete="one-time-code" style="text-transform:none"><button type="button" class="btn" id="tfa-confirm">Turn on</button></div></li></ol>`;
+      $('#tfa-code').focus();
+      $('#tfa-confirm').onclick = async () => {
+        try {
+          const done = await call('/api/admin/2fa/enable', { method: 'POST', body: { code: $('#tfa-code').value } });
+          $('#tfa-pass').value = '';
+          showCodes(done.recoveryCodes, 'Two-step login is on. If you ever lose your phone, these recovery codes get you in:');
+        } catch (err) { flash($('#tfa-msg'), err.message, 'error'); }
+      };
+    } catch (err) { flash($('#tfa-msg'), err.message, 'error'); }
+  });
+  $('#tfa-codes')?.addEventListener('click', async () => {
+    try {
+      const r = await call('/api/admin/2fa/recovery', { method: 'POST', body: { currentPassword: $('#tfa-pass').value } });
+      showCodes(r.recoveryCodes, 'New recovery codes. The old ones no longer work:');
+    } catch (err) { flash($('#tfa-msg'), err.message, 'error'); }
+  });
+  $('#tfa-off')?.addEventListener('click', async () => {
+    if (!confirm('Turn off two-step login? Your password alone will be enough to log in.')) return;
+    try {
+      await call('/api/admin/2fa/disable', { method: 'POST', body: { currentPassword: $('#tfa-pass').value } });
+      openTab('account');
+    } catch (err) { flash($('#tfa-msg'), err.message, 'error'); }
+  });
 }
 
 // ======================= settings =======================
@@ -682,7 +972,7 @@ const SECTION_TITLES = {
   pricing: 'Pricing', printer: 'Printer', materials: 'Materials', infillOptions: 'Infill options', layerHeights: 'Layer heights',
   finishes: 'Finishes', shipping: 'Shipping', checkout: 'Checkout', orders: 'Orders', notifications: 'Email notifications',
   security: 'Security', seo: 'Search engines (SEO)', social: 'Social links', legal: 'Terms & policies',
-  payments: 'Payments (Stripe)', discounts: 'Discount codes', backups: 'Backups',
+  payments: 'Payments (Stripe)', discounts: 'Discount codes', giftCards: 'Gift cards', backups: 'Backups',
 };
 const SELECTS = {
   'quoting.defaultUnit': [['mm', 'Millimeters'], ['cm', 'Centimeters'], ['in', 'Inches']],
@@ -699,7 +989,7 @@ function labelFor(key) {
 
 const isImageUrl = (key) => /^(logoUrl|faviconUrl|heroImageUrl|ogImageUrl|imageUrl)$/.test(key);
 const uploadBtn = (targetId) => `<label class="btn secondary small upload-btn" title="Upload a picture">Upload<input type="file" accept="image/*" hidden data-upload-for="${targetId}"></label>`;
-const previewImg = (url) => (/^(\/media\/|https?:\/\/)/.test(url || '') ? `<img class="url-preview" src="${esc(url)}" alt="">` : '');
+const previewImg = (url) => (/^(\/media\/|https?:\/\/)/.test(url || '') ? `<img class="url-preview" src="${esc(sized(url, 160))}" alt="">` : '');
 
 const isLongText = (key) => key !== 'fromAddress' && key !== 'placeholderText' && /(text|message|css|description|intro|disclaimer|instructions|address|subtitle)$/i.test(key);
 const isColor = (key) => /color$/i.test(key) && !/^default(Base|Text)Color$/.test(key);

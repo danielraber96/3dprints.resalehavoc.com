@@ -17,11 +17,16 @@
       <aside class="card" id="checkout">
         <h2 style="font-size:1.35rem">Checkout</h2>
         <form id="form" novalidate>
-          <div class="field"><label for="shipping">Delivery</label><select id="shipping"></select></div>
+          <div class="field" id="shipping-row"><label for="shipping">Delivery</label><select id="shipping"></select></div>
           <div class="field hidden" id="discount-row">
             <label for="discount">Discount code</label>
             <div class="inline-input"><input id="discount" autocomplete="off" autocapitalize="characters" spellcheck="false"><button type="button" class="btn secondary" id="discount-apply">Apply</button></div>
             <div id="discount-msg"></div>
+          </div>
+          <div class="field hidden" id="gift-row">
+            <label for="giftcode">Gift card</label>
+            <div class="inline-input"><input id="giftcode" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX"><button type="button" class="btn secondary" id="gift-apply">Apply</button></div>
+            <div id="gift-msg"></div>
           </div>
           <div id="summary"></div>
           <hr style="border:0;border-top:1px solid var(--border);margin:16px 0">
@@ -45,7 +50,7 @@
     </div>
   </main>
   <script type="module">
-    import { initPage, api, esc, money, getCart, setCart, $ } from '/js/common.js';
+    import { initPage, api, esc, money, getCart, setCart, imgAttrs, $ } from '/js/common.js';
 
     const s = await initPage('cart');
     if (s) {
@@ -73,16 +78,35 @@
         $('#discount-apply').addEventListener('click', apply);
         $('#discount').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); apply(); } });
       }
+      let giftCardCode = s.giftCards?.enabled ? localStorage.getItem('shop_giftcard') || '' : '';
+      if (s.giftCards?.enabled) {
+        $('#gift-row').classList.remove('hidden');
+        $('#giftcode').value = giftCardCode;
+        const apply = () => { giftCardCode = $('#giftcode').value.trim().toUpperCase(); $('#giftcode').value = giftCardCode; localStorage.setItem('shop_giftcard', giftCardCode); refresh(); };
+        $('#gift-apply').addEventListener('click', apply);
+        $('#giftcode').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); apply(); } });
+      }
       if (!c.enabled) {
         $('#form').innerHTML = '<p class="muted">Checkout is turned off right now. Please check back soon.</p>';
       }
 
       const shippingSel = c.enabled ? $('#shipping') : null;
-      if (shippingSel) {
-        shippingSel.innerHTML = s.shippingOptions.map((o) =>
+      // Prices follow the parcel's weight, so the list is redrawn with each cart change.
+      function drawShipping(options, want) {
+        if (!shippingSel) return;
+        shippingSel.innerHTML = options.map((o) =>
           `<option value="${esc(o.id)}">${esc(o.name)}${o.price ? ` · ${money(o.price, s)}` : ''}${o.estimatedDays ? ` · ${esc(o.estimatedDays)}` : ''}</option>`).join('');
-        shippingSel.value = localStorage.getItem('shop_shipping') || s.shippingOptions[0]?.id || '';
-        const toggleAddress = () => $('#address-row').classList.toggle('hidden', shippingSel.value === 'pickup' || !c.requireShippingAddress);
+        shippingSel.value = options.some((o) => o.id === want) ? want : options[0]?.id || '';
+      }
+      if (shippingSel) {
+        drawShipping(s.shippingOptions, localStorage.getItem('shop_shipping'));
+        const toggleAddress = () => {
+          // Gift cards alone go by email, so there is nothing to ship.
+          const onlyGifts = getCart().length > 0 && getCart().every((i) => i.type === 'giftcard');
+          $('#shipping-row').classList.toggle('hidden', onlyGifts);
+          $('#address-row').classList.toggle('hidden', onlyGifts || shippingSel.value === 'pickup' || !c.requireShippingAddress);
+        };
+        window.toggleAddress = toggleAddress;
         shippingSel.addEventListener('change', () => { localStorage.setItem('shop_shipping', shippingSel.value); toggleAddress(); refresh(); });
         toggleAddress();
       }
@@ -103,20 +127,25 @@
           return;
         }
         try {
-          priced = await api('/api/cart/price', { method: 'POST', body: { items: cart, shippingId: shippingSel?.value, discountCode } });
+          priced = await api('/api/cart/price', { method: 'POST', body: { items: cart, shippingId: shippingSel?.value, discountCode, giftCardCode } });
         } catch (e) {
           $('#items').innerHTML = `<div class="notice error">${esc(e.message)}</div>`;
           return;
         }
+        const before = shippingSel?.value;
+        drawShipping(priced.shippingOptions, before);
+        if (shippingSel && shippingSel.value !== before) return refresh();
+        window.toggleAddress?.();
         $('#items').innerHTML = priced.items.map((i, idx) => `
           <div class="cart-item">
             ${i.type === 'product'
-              ? (i.image ? `<img class="thumb" src="${esc(i.image)}" alt="">` : '<div class="thumb">🖨️</div>')
-              : i.type === 'keychain' ? '<div class="thumb">🔑</div>' : '<div class="thumb">🧊</div>'}
+              ? (i.image ? `<img class="thumb" ${imgAttrs(i.image, 160)} alt="">` : '<div class="thumb">🖨️</div>')
+              : i.type === 'keychain' ? '<div class="thumb">🔑</div>' : i.type === 'giftcard' ? '<div class="thumb">🎁</div>' : '<div class="thumb">🧊</div>'}
             <div>
-              <div><strong>${esc(i.type === 'product' ? i.name : i.type === 'keychain' ? `Keychain: "${i.text}"` : i.fileName)}</strong></div>
+              <div><strong>${esc(i.type === 'product' ? i.name : i.type === 'keychain' ? `Keychain: "${i.text}"` : i.type === 'giftcard' ? `${money(i.amount, s)} gift card${i.recipientName ? ` for ${i.recipientName}` : ''}` : i.fileName)}</strong></div>
               <div class="muted" style="font-size:.9rem">${i.type === 'product' ? `${esc(i.color)}${i.color ? ' · ' : ''}${money(i.unitPrice, s)} each`
                 : i.type === 'keychain' ? `${esc(i.sizeName || '')}${i.sizeName ? ' · ' : ''}${esc(i.fontName)} · ${esc(i.shapeName)} · ${esc(i.baseColor)} base, ${esc(i.textColor)} letters · ${money(i.unitPrice, s)} each`
+                : i.type === 'giftcard' ? `Emailed to ${esc(i.recipientEmail || 'you')}${i.fromName ? ` · from ${esc(i.fromName)}` : ''}`
                 : `Custom print · ${describe(i)}`}</div>
               <div style="display:flex;gap:8px;align-items:center;margin-top:6px">
                 <input class="qty" type="number" min="1" value="${i.quantity}" data-idx="${idx}" aria-label="Quantity">
@@ -135,6 +164,7 @@
           t.minimumAdjustment ? line(`Minimum order (${money(s.pricing.minimumOrderTotal, s)})`, money(t.minimumAdjustment, s)) : '',
           line(t.shippingName, t.shipping ? money(t.shipping, s) : 'Free'),
           t.tax ? line(`Tax (${s.pricing.taxRatePercent}%)`, money(t.tax, s)) : '',
+          t.giftCard ? line(`Gift card (${t.giftCardCode})`, `−${money(t.giftCard, s)}`, 'discount') : '',
           line('Total', money(t.total, s), 'total'),
           s.shipping.freeShippingOver > 0 && t.shipping > 0 ? `<p class="muted" style="font-size:.85rem">Free shipping on orders over ${money(s.shipping.freeShippingOver, s)}.</p>` : '',
         ].join(''));
@@ -142,7 +172,11 @@
           $('#discount-msg').innerHTML = priced.discountError ? `<div class="notice error" style="margin-top:8px">${esc(priced.discountError)}</div>`
             : t.discount ? `<p class="ok-text" style="margin:6px 0 0">✓ ${esc(t.discountCode)} applied</p>` : '';
         }
-        if ($('#place')) $('#place').disabled = priced.problems.length > 0 || !!priced.discountError;
+        if ($('#gift-msg')) {
+          $('#gift-msg').innerHTML = priced.giftCardError ? `<div class="notice error" style="margin-top:8px">${esc(priced.giftCardError)}</div>`
+            : t.giftCard ? `<p class="ok-text" style="margin:6px 0 0">✓ ${money(t.giftCard, s)} used · ${money(Math.max(0, (t.giftCardBalance || 0) - t.giftCard), s)} left on the card</p>` : '';
+        }
+        if ($('#place')) $('#place').disabled = priced.problems.length > 0 || !!priced.discountError || !!priced.giftCardError;
         updatePay();
       }
 
@@ -181,11 +215,13 @@
               notes: $('#notes').value,
               acceptedTerms: $('#terms').checked,
               discountCode,
+              giftCardCode,
               payMethod: payMethod(),
             },
           });
           setCart([]);
           localStorage.removeItem('shop_discount');
+          localStorage.removeItem('shop_giftcard');
           if (res.paymentUrl) {
             location.href = res.paymentUrl;
             return;

@@ -12,7 +12,7 @@
 <body>
   <main><p class="muted">Loading…</p></main>
   <script type="module">
-    import { initPage, api, esc, money, addToCart, toast, swatchColor, $ } from '/js/common.js';
+    import { initPage, api, esc, money, addToCart, toast, swatchColor, imgAttrs, sized, $ } from '/js/common.js';
 
     const s = await initPage('shop');
     if (s) {
@@ -22,6 +22,7 @@
         document.title = `${p.name} · ${s.general.siteName}`;
         const colors = String(p.colors || '').split(',').map((c) => c.trim()).filter(Boolean);
         const max = p.stock != null ? Math.min(p.stock, s.store.maxQuantityPerItem) : s.store.maxQuantityPerItem;
+        const stars = (n) => `<span class="stars" role="img" aria-label="${n} out of 5 stars">${'★'.repeat(Math.round(n))}${'☆'.repeat(5 - Math.round(n))}</span>`;
         $('main').innerHTML = `
           <p><a href="/#shop" style="font-weight:700;text-decoration:none">← Back to ${esc(s.store.title)}</a></p>
           <div class="product-detail">
@@ -30,13 +31,13 @@
                 <button type="button" data-view="photos" class="${p.images?.length ? 'on' : ''}" ${p.images?.length ? '' : 'disabled'}>Photos</button>
                 <button type="button" data-view="3d" class="${p.images?.length ? '' : 'on'}">View in 3D</button>
               </div>` : ''}
-              <div class="main" id="photo-main">${p.images?.[0] ? `<img id="main-img" src="${esc(p.images[0])}" alt="">` : '<div style="height:100%;display:grid;place-items:center;font-size:4rem">🖨️</div>'}</div>
+              <div class="main" id="photo-main">${p.images?.[0] ? `<img id="main-img" ${imgAttrs(p.images[0], 640)} alt="">` : '<div style="height:100%;display:grid;place-items:center;font-size:4rem">🖨️</div>'}</div>
               ${p.model ? `<div class="viewer hidden" id="model-view" style="aspect-ratio:1">
                 <div class="loading" id="model-loading">Loading 3D view…</div>
                 <div class="tools"><button class="btn secondary small" id="mv-reset" type="button">Reset view</button><button class="btn secondary small" id="mv-spin" type="button">Spin</button></div>
                 <div class="overlay">Drag to rotate · scroll to zoom${p.model.sizeMm ? ` · ${p.model.sizeMm.map((n) => Math.round(n)).join(' × ')} mm` : ''}</div>
               </div>` : ''}
-              ${p.images?.length > 1 ? `<div class="thumbs">${p.images.map((u, i) => `<img src="${esc(u)}" alt="" class="${i ? '' : 'on'}">`).join('')}</div>` : ''}
+              ${p.images?.length > 1 ? `<div class="thumbs">${p.images.map((u, i) => `<img src="${esc(sized(u, 160))}" data-full="${esc(u)}" alt="" class="${i ? '' : 'on'}">`).join('')}</div>` : ''}
             </div>
             <div>
               <div style="display:flex;gap:6px;flex-wrap:wrap">
@@ -45,6 +46,7 @@
                 ${p.compareAtPrice > p.price ? '<span class="badge hot">Sale</span>' : ''}
               </div>
               <h1 style="margin-top:10px;font-size:clamp(1.8rem,3.6vw,2.6rem)">${esc(p.name)}</h1>
+              ${p.reviewCount ? `<a href="#reviews" class="rating-link">${stars(p.rating)} ${p.rating.toFixed(1)} · ${p.reviewCount} review${p.reviewCount === 1 ? '' : 's'}</a>` : ''}
               <div class="price" style="font-size:1.8rem">${money(p.price, s)}${p.compareAtPrice > p.price ? `<s>${money(p.compareAtPrice, s)}</s>` : ''}</div>
               <p class="prose" style="margin-top:14px">${esc(p.description)}</p>
               <div class="stats">
@@ -62,10 +64,14 @@
                   <p class="muted" style="margin:12px 0 0;font-size:.92rem">📦 Ships in about ${esc(s.pricing.standardTurnaroundDays)} business days${s.shipping.freeShippingOver > 0 ? ` · free shipping over ${money(s.shipping.freeShippingOver, s)}` : ''}</p>
                 </div>` : '<p class="notice info">This one is out of stock right now. Check back soon!</p>'}
             </div>
-          </div>`;
+          </div>
+          ${p.reviewCount ? `<section class="section" id="reviews" style="padding-bottom:0"><div class="section-head"><h2>What customers say</h2><p>${stars(p.rating)} ${p.rating.toFixed(1)} out of 5, from ${p.reviewCount} verified buyer${p.reviewCount === 1 ? '' : 's'}</p></div>
+            <div class="reviews">${p.reviews.map((r) => `<figure class="card review"><div class="stars-wrap">${stars(r.rating)}</div>${r.text ? `<blockquote>“${esc(r.text)}”</blockquote>` : ''}<figcaption>${esc(r.name)} · ${esc(new Date(r.createdAt).toLocaleDateString(undefined, { month: 'short', year: 'numeric' }))}</figcaption>${r.reply ? `<p class="review-reply"><strong>Reply from ${esc(s.general.siteName)}:</strong> ${esc(r.reply)}</p>` : ''}</figure>`).join('')}</div></section>` : ''}`;
         $('.thumbs')?.addEventListener('click', (e) => {
           if (e.target.tagName !== 'IMG') return;
-          $('#main-img').src = e.target.src;
+          const m = $('#main-img');
+          m.src = sized(e.target.dataset.full, 640);
+          m.srcset = sized(e.target.dataset.full, 640) === e.target.dataset.full ? '' : `${sized(e.target.dataset.full, 640)} 1x, ${sized(e.target.dataset.full, 1280)} 2x`;
           for (const t of document.querySelectorAll('.thumbs img')) t.classList.toggle('on', t === e.target);
         });
         // ----- 3D view (a view-only preview; the model file is never sent) -----

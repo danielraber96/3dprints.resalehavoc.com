@@ -12,7 +12,7 @@
 <body>
   <main class="home" id="home"></main>
   <script type="module">
-    import { initPage, api, esc, money, safeUrl, swatchColor, galleryHtml, wireGalleries, reviewsHtml, $ } from '/js/common.js';
+    import { initPage, api, esc, money, safeUrl, swatchColor, galleryHtml, wireGalleries, reviewsHtml, imgAttrs, $ } from '/js/common.js';
 
     const s = await initPage('shop');
     if (s) {
@@ -43,7 +43,7 @@
                 <span>Ships in about ${esc(s.pricing.standardTurnaroundDays)} days</span>
               </div>
             </div>
-            ${heroImg ? `<div class="hero-visual"><img src="${esc(heroImg)}" alt=""></div>` : ''}
+            ${heroImg ? `<div class="hero-visual"><img ${imgAttrs(heroImg, 640)} alt=""></div>` : ''}
             ${hero3d ? `<div class="hero-visual" id="hero-3d"><div class="blob"></div>
               <div class="tag t1"><span class="dot"></span>${s.materials.length} material${s.materials.length === 1 ? '' : 's'}</div>
               <div class="tag t2">🎨 ${colors.size} color${colors.size === 1 ? '' : 's'}</div></div>` : ''}
@@ -187,7 +187,7 @@
           $('#grid').innerHTML = list.length || kc
             ? kcCard + list.map((p) => `
               <a class="product-card" href="/product?id=${encodeURIComponent(p.id)}">
-                <div class="img">${p.images?.[0] ? `<img src="${esc(p.images[0])}" alt="" loading="lazy">` : (p.model ? '<span style="font-size:2.4rem">🧊</span>' : '<span style="font-size:2.4rem">🖨️</span>')}</div>
+                <div class="img">${p.images?.[0] ? `<img ${imgAttrs(p.images[0], 320)} alt="" loading="lazy">` : (p.model ? '<span style="font-size:2.4rem">🧊</span>' : '<span style="font-size:2.4rem">🖨️</span>')}</div>
                 <div class="body">
                   <h3>${esc(p.name)}</h3>
                   <div class="price">${money(p.price, s)}${p.compareAtPrice > p.price ? `<s>${money(p.compareAtPrice, s)}</s>` : ''}</div>

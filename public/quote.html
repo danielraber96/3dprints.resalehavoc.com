@@ -92,8 +92,23 @@
           <p class="muted" style="font-size:.85rem" id="disclaimer"></p>
         </div>
         <p class="notice info" id="price-placeholder" style="margin-bottom:0">Upload a model and your price will appear here.</p>
+        <p style="margin:14px 0 0;text-align:center" class="hidden" id="ask-link-row"><a href="#ask" id="ask-link">Need something special? Ask us for a quote</a></p>
       </aside>
     </div>
+    <section class="card hidden ask-card" id="ask">
+      <h2 style="font-size:1.35rem">Ask us for a quote</h2>
+      <p class="muted" id="ask-intro"></p>
+      <form id="ask-form" novalidate>
+        <div class="row">
+          <div class="field"><label for="ask-name">Name</label><input id="ask-name" autocomplete="name" required maxlength="200"></div>
+          <div class="field"><label for="ask-email">Email</label><input id="ask-email" type="email" autocomplete="email" required maxlength="200"></div>
+        </div>
+        <div class="field"><label for="ask-msg">What do you need?</label><textarea id="ask-msg" rows="4" required maxlength="4000" placeholder="Size, material, color, how many, when you need it…"></textarea></div>
+        <p class="muted" style="font-size:.9rem" id="ask-file"></p>
+        <div id="ask-error"></div>
+        <button class="btn" id="ask-send">Send request</button>
+      </form>
+    </section>
   </main>
 
   <script type="module">
@@ -108,6 +123,31 @@
       $('#title').textContent = q.title;
       $('#intro').textContent = q.intro;
       $('#disclaimer').textContent = q.disclaimer;
+      if (q.allowQuoteRequests) {
+        $('#ask-link-row').classList.remove('hidden');
+        $('#ask-intro').textContent = q.quoteRequestIntro;
+        const openAsk = (e) => {
+          e?.preventDefault();
+          $('#ask').classList.remove('hidden');
+          $('#ask-file').textContent = upload ? `Your file ${upload.fileName} is sent with the request, with the options you picked.` : 'Have a file? Upload it above first and it is sent with your request.';
+          $('#ask').scrollIntoView({ behavior: 'smooth' });
+          setTimeout(() => $('#ask-name').focus(), 400);
+        };
+        $('#ask-link').addEventListener('click', openAsk);
+        document.addEventListener('click', (e) => { if (e.target.id === 'ask-from-fit') openAsk(e); });
+        $('#ask-form').addEventListener('submit', async (e) => {
+          e.preventDefault();
+          $('#ask-error').innerHTML = '';
+          $('#ask-send').disabled = true;
+          try {
+            await api('/api/quote-requests', { method: 'POST', body: { name: $('#ask-name').value, email: $('#ask-email').value, message: $('#ask-msg').value, uploadId: upload?.uploadId || '', options: upload ? options() : null } });
+            $('#ask').innerHTML = '<div class="empty" style="padding:18px"><div class="big-icon">📬</div><h2>Thanks! Your request is in.</h2><p>We will reply by email, usually within a day or two.</p></div>';
+          } catch (err) {
+            $('#ask-error').innerHTML = `<div class="notice error">${esc(err.message)}</div>`;
+            $('#ask-send').disabled = false;
+          }
+        });
+      }
       if (!q.allowSavingQuotes) $('#save').classList.add('hidden');
       const exts = q.allowedExtensions;
       $('#file').accept = exts.map((e) => '.' + e).join(',');
@@ -269,7 +309,7 @@
         $('#total').textContent = money(qt.lineTotal, s);
         $('#per-part').textContent = `${money(qt.breakdown.unitPrice, s)} per part${qt.breakdown.discountPercent ? ` · ${qt.breakdown.discountPercent}% quantity discount` : ''}`;
         $('#fit-warning').innerHTML = qt.fits ? '' :
-          `<div class="notice error">This model is bigger than our build volume (${s.printer.buildVolumeXmm} × ${s.printer.buildVolumeYmm} × ${s.printer.buildVolumeZmm} mm). Check the file units, or contact us about splitting it into parts.</div>`;
+          `<div class="notice error">This model is bigger than our build volume (${s.printer.buildVolumeXmm} × ${s.printer.buildVolumeYmm} × ${s.printer.buildVolumeZmm} mm). Check the file units, or contact us about splitting it into parts.${q.allowQuoteRequests ? ' <a href="#ask" id="ask-from-fit">Ask us for a quote</a>' : ''}</div>`;
         $('#add').disabled = !qt.fits;
 
         const rows = [];

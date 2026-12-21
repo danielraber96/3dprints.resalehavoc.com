@@ -10,7 +10,7 @@ const crypto = require('crypto');
 
 const store = require('./lib/store');
 const { analyze, MeshError } = require('./lib/mesh');
-const { quotePart, orderTotals, shippingOptions, QuoteError, money } = require('./lib/quote');
+const { quotePart, orderTotals, shippingOptions, parcelKg, QuoteError, money } = require('./lib/quote');
 const { sanitizeSettings, validateSettings } = require('./lib/sanitize');
 const { DEFAULT_SETTINGS, ROW_TEMPLATES, HELP } = require('./lib/defaults');
 const mailer = require('./lib/mailer');
@@ -20,6 +20,11 @@ const payments = require('./lib/payments');
 const { findDiscount } = require('./lib/discounts');
 const backups = require('./lib/backups');
 const seo = require('./lib/seo');
+const totp = require('./lib/totp');
+const images = require('./lib/images');
+const documents = require('./lib/documents');
+const giftcards = require('./lib/giftcards');
+const QRCode = require('qrcode');
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -33,10 +38,46 @@ app.disable('x-powered-by');
 // the visitor's address and https. Only trust it from this computer.
 app.set('trust proxy', process.env.TRUST_PROXY || 'loopback');
 
+// What pages may load. Scripts and styles are this site's own (plus
+// Cloudflare's analytics script when it is turned on); pictures can come
+// from any https address, because settings accept picture links.
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' https: data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'self' https://cloudflareinsights.com",
+  "worker-src 'self' blob:",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'self'",
+].join('; ');
+
 app.use((req, res, next) => {
   res.set('X-Content-Type-Options', 'nosniff');
   res.set('Referrer-Policy', 'same-origin');
   res.set('X-Frame-Options', 'SAMEORIGIN');
+  res.set('Content-Security-Policy', CSP);
+  res.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+  if (req.secure) res.set('Strict-Transport-Security', 'max-age=15552000');
+  next();
+});
+
+// Changes (anything but GET) must come from this site's own pages. The login
+// cookie is already SameSite=Strict; this is a second lock on the same door.
+// Stripe's webhook is checked by its signature instead.
+app.use((req, res, next) => {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method) || req.path === '/api/stripe/webhook') return next();
+  const site = req.get('sec-fetch-site');
+  if (site && !['same-origin', 'none'].includes(site)) return res.status(403).json({ error: 'Blocked: this request came from another website.' });
+  const origin = req.get('origin');
+  if (origin && origin !== 'null') {
+    let host = '';
+    try { host = new URL(origin).host; } catch { /* bad origin */ }
+    if (host !== req.get('host')) return res.status(403).json({ error: 'Blocked: this request came from another website.' });
+  }
   next();
 });
 // Stripe signs the raw body, so this route must come before the JSON parser.
@@ -178,6 +219,10 @@ function publicProduct(p) {
     delete out.stock;
   }
   out.inStock = p.stock == null || p.stock > 0;
+  const reviews = store.get().reviews.filter((r) => r.productId === p.id && r.approved);
+  out.reviews = reviews.slice(0, 50).map((r) => ({ name: r.name, rating: r.rating, text: r.text, reply: r.reply || '', createdAt: r.createdAt }));
+  out.rating = reviews.length ? Math.round((reviews.reduce((a, r) => a + r.rating, 0) / reviews.length) * 10) / 10 : null;
+  out.reviewCount = reviews.length;
   // Only a view-only preview link is public; the model file itself never is.
   out.model = p.model ? { sizeMm: p.model.metrics.sizeMm, previewUrl: preview.previewUrl(store.get().sessionSecret, p.id) } : null;
   return out;
@@ -344,10 +389,104 @@ async function priceItems(items) {
       const quantity = Math.min(Math.max(Math.floor(Number(raw.quantity) || 1), 1), max);
       const unit = money(keychain.unitPrice(s.keychains, design));
       priced.push({ type: 'keychain', ...design, quantity, unitPrice: unit, lineTotal: money(unit * quantity) });
+    } else if (raw.type === 'giftcard') {
+      const g = s.giftCards;
+      if (!g.enabled) { problems.push('Gift cards are not available right now.'); continue; }
+      const amount = money(Number(raw.amount));
+      const fixed = (g.amounts || []).map(Number).includes(amount);
+      if (!(amount > 0) || (!fixed && !(g.allowCustomAmount && amount >= g.minAmount && amount <= g.maxAmount))) {
+        problems.push(`Gift cards can be ${g.allowCustomAmount ? `from ${s.general.currencySymbol}${g.minAmount} to ${s.general.currencySymbol}${g.maxAmount}` : `${(g.amounts || []).map((a) => s.general.currencySymbol + a).join(', ')}`}.`);
+        continue;
+      }
+      const email = String(raw.recipientEmail || '').trim().slice(0, 200);
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { problems.push('Check the gift card recipient\'s email address.'); continue; }
+      const quantity = Math.min(Math.max(Math.floor(Number(raw.quantity) || 1), 1), 20);
+      priced.push({
+        type: 'giftcard', amount, quantity, unitPrice: amount, lineTotal: money(amount * quantity),
+        recipientName: String(raw.recipientName || '').trim().slice(0, 100), recipientEmail: email,
+        fromName: String(raw.fromName || '').trim().slice(0, 100), message: String(raw.message || '').trim().slice(0, 500),
+      });
     }
   }
   return { priced, problems };
 }
+
+// ---------- quote requests and reviews from customers ----------
+
+// A few per hour from one address, to keep spam down.
+const formHits = new Map();
+function rateLimit(req, max = 5) {
+  const now = Date.now();
+  const list = (formHits.get(req.ip) || []).filter((t) => now - t < 3600000);
+  if (list.length >= max) throw new HttpError(429, 'Thanks! We already got your messages. Please try again in an hour.');
+  list.push(now);
+  formHits.set(req.ip, list);
+}
+const cleanText = (v, max) => String(v || '').replace(/\r/g, '').trim().slice(0, max);
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+app.post('/api/quote-requests', (req, res) => {
+  assertOpen();
+  const s = settings();
+  if (!s.quoting.allowQuoteRequests) throw new HttpError(403, 'Quote requests are turned off.');
+  const name = cleanText(req.body.name, 200);
+  const email = cleanText(req.body.email, 200);
+  const message = cleanText(req.body.message, 4000);
+  if (!name) throw new HttpError(400, 'Enter your name.');
+  if (!EMAIL_RE.test(email)) throw new HttpError(400, 'Enter a valid email address.');
+  if (message.length < 5) throw new HttpError(400, 'Tell us a little about what you need.');
+  rateLimit(req);
+  const d = store.get();
+  const u = req.body.uploadId ? d.uploads[String(req.body.uploadId)] : null;
+  let quote = null;
+  if (u) {
+    try {
+      const q = quotePart(s, u.metrics, req.body.options || {});
+      quote = { options: q.options, estimate: q.estimate, lineTotal: q.lineTotal, fits: q.fits };
+    } catch { /* options were odd; the file is still attached */ }
+  }
+  const r = {
+    id: store.newId(8), createdAt: new Date().toISOString(), status: 'open', name, email, message,
+    upload: u ? { id: u.id, fileName: u.fileName, sizeMm: u.metrics?.sizeMm || null } : null, quote,
+  };
+  if (u) u.requestId = r.id;
+  d.quoteRequests.unshift(r);
+  store.save();
+  if (s.notifications.emailQuoteRequests) {
+    mailer.sendAdminNotice(s, {
+      subject: `quote request from ${name}`,
+      replyTo: email,
+      text: `${name} <${email}> asked for a quote:\n\n${message}${u ? `\n\nFile: ${u.fileName}` : ''}${quote ? `\nInstant price for their options: ${s.general.currencySymbol}${quote.lineTotal.toFixed(2)}${quote.fits ? '' : ' (too big for the printer)'}` : ''}\n\nReply to this email to answer them. The request is in Admin > Inbox.`,
+    }).catch((e) => console.error('Email failed:', e.message));
+  }
+  res.json({ ok: true });
+});
+
+// From the order page: one review per product per order, once the order
+// has reached one of the review statuses. Shown after you approve it.
+app.post('/api/orders/:id/reviews', (req, res) => {
+  const o = findOrderFor(req);
+  const s = settings();
+  if (!s.store.allowProductReviews || !(s.store.reviewAfterStatuses || []).includes(o.status)) throw new HttpError(409, 'Reviews open once your order is ready.');
+  const productId = String(req.body.productId || '');
+  if (!o.items.some((i) => i.type === 'product' && i.productId === productId)) throw new HttpError(400, 'That product is not in this order.');
+  const d = store.get();
+  if (d.reviews.some((r) => r.orderId === o.id && r.productId === productId)) throw new HttpError(409, 'You already reviewed this product. Thank you!');
+  const rating = Math.round(Number(req.body.rating));
+  if (!(rating >= 1 && rating <= 5)) throw new HttpError(400, 'Pick 1 to 5 stars.');
+  const text = cleanText(req.body.text, 2000);
+  // First name and last initial, unless the customer typed another name.
+  const parts = o.customer.name.split(/\s+/);
+  const name = cleanText(req.body.name, 60) || `${parts[0]}${parts[1] ? ` ${parts[1][0]}.` : ''}`;
+  const r = { id: store.newId(8), createdAt: new Date().toISOString(), orderId: o.id, orderNumber: o.number, productId, rating, text, name, approved: false };
+  d.reviews.unshift(r);
+  store.save();
+  if (s.notifications.emailNewReviews) {
+    const p = d.products.find((x) => x.id === productId);
+    mailer.sendAdminNotice(s, { subject: `new ${rating}-star review of ${p?.name || 'a product'}`, text: `${'★'.repeat(rating)}${'☆'.repeat(5 - rating)} from ${name} (order ${o.number}):\n\n${text || '(no text)'}\n\nApprove or hide it in Admin > Inbox.` }).catch((e) => console.error('Email failed:', e.message));
+  }
+  res.json({ ok: true });
+});
 
 // ---------- orders and payments ----------
 
@@ -370,11 +509,30 @@ function orderLink(base, order) {
   return `${base}/order?o=${encodeURIComponent(order.id)}&t=${orderToken(order.id)}`;
 }
 
+// Grams of the items in a cart, for shipping by weight.
+function itemsGrams(s, priced) {
+  const products = store.get().products;
+  return priced.reduce((g, i) => {
+    if (i.type === 'product') return g + (Number(products.find((p) => p.id === i.productId)?.weightGrams) || 0) * i.quantity;
+    if (i.type === 'custom') return g + (Number(i.estimate?.grams) || 0) * i.quantity;
+    if (i.type === 'keychain') return g + (Number(s.keychains.weightGrams) || 0) * i.quantity;
+    return g;
+  }, 0);
+}
+
 function pricedTotals(s, priced, body) {
-  const subtotal = priced.reduce((a, i) => a + i.lineTotal, 0);
+  const goods = priced.filter((i) => i.type !== 'giftcard');
+  const exempt = priced.filter((i) => i.type === 'giftcard').reduce((a, i) => a + i.lineTotal, 0);
+  const subtotal = goods.reduce((a, i) => a + i.lineTotal, 0);
   const { discount, error } = findDiscount(s, store.get().orders, body.discountCode, subtotal);
-  const totals = orderTotals(s, priced.map((i) => i.lineTotal), body.shippingId, discount);
-  return { totals, discountError: error || '' };
+  const gc = s.giftCards.enabled ? giftcards.usable(store.get(), body.giftCardCode) : {};
+  const grams = itemsGrams(s, goods);
+  const totals = orderTotals(s, goods.map((i) => i.lineTotal), body.shippingId, discount, grams, {
+    exempt, physical: goods.length > 0, credit: gc.card ? { code: gc.card.code, balance: gc.card.balance } : null,
+  });
+  totals.weightKg = Math.round(parcelKg(s, grams) * 100) / 100;
+  if (gc.card) totals.giftCardBalance = gc.card.balance;
+  return { totals, discountError: error || '', giftCardError: gc.error || '', grams };
 }
 
 app.post(
@@ -382,8 +540,8 @@ app.post(
   wrap(async (req, res) => {
     const s = settings();
     const { priced, problems } = await priceItems(req.body.items);
-    const { totals, discountError } = pricedTotals(s, priced, req.body);
-    res.json({ items: priced, problems, totals, discountError, shippingOptions: shippingOptions(s) });
+    const { totals, discountError, giftCardError, grams } = pricedTotals(s, priced, req.body);
+    res.json({ items: priced, problems, totals, discountError, giftCardError, shippingOptions: shippingOptions(s, grams) });
   })
 );
 
@@ -394,6 +552,7 @@ function addHistory(order, status, note) {
 
 // Stock and uploaded files are held for an order until it is cancelled.
 function releaseOrder(d, order) {
+  giftcards.release(d, order);
   for (const item of order.items) {
     if (item.type === 'product') {
       const p = d.products.find((x) => x.id === item.productId);
@@ -411,6 +570,47 @@ function cancelUnpaid(order, reason) {
   releaseOrder(d, order);
   addHistory(order, s.orders.cancelledStatus, reason);
   store.save();
+}
+
+// Makes the gift cards an order bought, once it is paid, and emails each
+// one to its recipient (or to the buyer). Safe to call more than once.
+function issueGiftCards(order) {
+  const s = settings();
+  const d = store.get();
+  for (const item of order.items) {
+    if (item.type !== 'giftcard' || item.codes?.length) continue;
+    item.codes = [];
+    for (let n = 0; n < item.quantity; n++) {
+      const card = giftcards.create(d, {
+        amount: item.amount, recipientName: item.recipientName, recipientEmail: item.recipientEmail || order.customer.email,
+        fromName: item.fromName || order.customer.name, message: item.message, orderId: order.id, source: 'order', validMonths: Number(s.giftCards.validMonths) || 0,
+      });
+      item.codes.push(card.code);
+      sendGiftCard(card).catch((e) => console.error('Email failed:', e.message));
+    }
+  }
+  store.save();
+}
+
+async function sendGiftCard(card) {
+  const s = settings();
+  const h = mailer.escapeHtml;
+  const amount = mailer.money(s, card.initial);
+  const from = card.fromName ? `${card.fromName} sent you` : 'You have';
+  const sent = await mailer.sendCustomer(s, {
+    to: card.recipientEmail,
+    subject: `${card.fromName ? `${card.fromName} sent you` : 'Your'} ${amount} gift card for ${s.general.siteName}`,
+    heading: `${from} a ${amount} gift card 🎁`,
+    introHtml: `${card.recipientName ? `Hi ${h(card.recipientName)}! ` : ''}${card.message ? `<br><br>“${h(card.message)}”<br><br>` : ''}Use it on anything in the shop: ready-made prints, custom keychains, or your own model. Type the code in the cart at checkout.`,
+    body: `<p style="font-size:26px;font-weight:800;letter-spacing:3px;text-align:center;background:#f5f5f5;border-radius:12px;padding:16px;margin:8px 0">${h(card.code)}</p>${card.expiresOn ? `<p style="color:#777;font-size:13px">Valid until ${h(card.expiresOn)}.</p>` : ''}`,
+    text: `${from} a ${amount} gift card for ${s.general.siteName}.${card.message ? `\n\n"${card.message}"` : ''}\n\nCode: ${card.code}\n\nType the code in the cart at checkout.${s.general.publicUrl ? `\n\n${s.general.publicUrl}` : ''}`,
+    button: s.general.publicUrl ? { url: s.general.publicUrl, label: 'Visit the shop' } : null,
+  });
+  if (sent) {
+    card.sentAt = new Date().toISOString();
+    store.save();
+  }
+  return sent;
 }
 
 // Called when Stripe says a checkout session was paid (webhook, or the
@@ -435,8 +635,11 @@ function markPaid(order, session, base) {
       }
       if (item.type === 'custom' && d.uploads[item.uploadId]) d.uploads[item.uploadId].orderId = order.id;
     }
+    const gc = order.totals.giftCard > 0 && giftcards.find(d, order.totals.giftCardCode);
+    if (gc) giftcards.hold(gc, order, order.totals.giftCard);
   }
   addHistory(order, s.orders.defaultStatus, 'Paid by card');
+  issueGiftCards(order);
   store.save();
   mailer.sendOrderEmails(s, order, { link: orderLink(base, order) }).catch((e) => console.error('Email failed:', e.message));
   return true;
@@ -458,13 +661,16 @@ app.post(
     if (!customer.name) throw new HttpError(400, 'Enter your name.');
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer.email)) throw new HttpError(400, 'Enter a valid email address.');
     if (s.checkout.requirePhone && !customer.phone) throw new HttpError(400, 'Enter a phone number.');
-    if (s.checkout.requireShippingAddress && req.body.shippingId !== 'pickup' && !customer.address) throw new HttpError(400, 'Enter a shipping address.');
+
     if (s.checkout.termsCheckboxRequired && !req.body.acceptedTerms) throw new HttpError(400, 'Please accept the terms to place your order.');
 
     const { priced, problems } = await priceItems(req.body.items);
     if (problems.length) throw new HttpError(409, problems.join(' '));
-    const { totals, discountError } = pricedTotals(s, priced, req.body);
+    const { totals, discountError, giftCardError } = pricedTotals(s, priced, req.body);
     if (discountError) throw new HttpError(409, discountError);
+    if (giftCardError) throw new HttpError(409, giftCardError);
+    const ships = priced.some((i) => i.type !== 'giftcard');
+    if (ships && s.checkout.requireShippingAddress && totals.shippingId !== 'pickup' && !customer.address) throw new HttpError(400, 'Enter a shipping address.');
 
     const card = payments.enabled(s) && !(s.payments.allowPayLater && req.body.payMethod === 'later') && totals.total > 0;
     const d = store.get();
@@ -477,21 +683,33 @@ app.post(
       customer,
       items: priced.map((i) => (i.type === 'keychain' ? { ...i, dims: keychain.dimsFrom(s.keychains, i) } : i)),
       totals,
-      payment: { method: card ? 'card' : totals.total > 0 ? 'invoice' : 'none', status: card ? 'unpaid' : totals.total > 0 ? 'due' : 'paid' },
+      payment: { method: card ? 'card' : totals.total > 0 ? 'invoice' : totals.giftCard > 0 ? 'giftcard' : 'none', status: card ? 'unpaid' : totals.total > 0 ? 'due' : 'paid' },
       tracking: { carrier: '', number: '', url: '' },
       notes: s.store.allowOrderNotes ? String(req.body.notes || '').slice(0, 4000) : '',
       adminNotes: '',
       history: [{ at: new Date().toISOString(), status: card ? s.orders.awaitingPaymentStatus : s.orders.defaultStatus }],
     };
     d.orders.unshift(order);
+    if (totals.giftCard > 0) giftcards.hold(giftcards.find(d, totals.giftCardCode), order, totals.giftCard);
+    const low = [];
     for (const item of priced) {
       if (item.type === 'custom') d.uploads[item.uploadId].orderId = order.id;
       if (item.type === 'product') {
         const p = d.products.find((x) => x.id === item.productId);
-        if (p && p.stock != null) p.stock -= item.quantity;
+        if (p && p.stock != null) {
+          const before = p.stock;
+          p.stock -= item.quantity;
+          if (before > s.store.lowStockThreshold && p.stock <= s.store.lowStockThreshold) low.push(p);
+        }
       }
     }
     store.save();
+    if (low.length && s.notifications.emailLowStock) {
+      mailer.sendAdminNotice(s, {
+        subject: `low stock: ${low.map((p) => p.name).join(', ')}`,
+        text: `These products are running low after order ${order.number}:\n\n${low.map((p) => `- ${p.name}: ${Math.max(0, p.stock)} left`).join('\n')}\n\nUpdate stock under Admin > Products.`,
+      }).catch((e) => console.error('Email failed:', e.message));
+    }
     const base = baseUrl(req);
     const link = orderLink(base, order);
 
@@ -511,6 +729,7 @@ app.post(
         throw new HttpError(502, 'Card payments are not working right now. Please try again in a few minutes, or contact us.');
       }
     }
+    if (order.payment.status === 'paid') issueGiftCards(order);
     mailer.sendOrderEmails(s, order, { link }).catch((e) => console.error('Email failed:', e.message));
     res.json({ number: order.number, orderUrl: link, totals, message: s.checkout.thankYouMessage, paymentInstructions: order.payment.status === 'due' ? s.checkout.paymentInstructions : '' });
   })
@@ -532,13 +751,18 @@ function publicOrder(o) {
     cancelled: o.status === s.orders.cancelledStatus,
     history: o.history.map((h) => ({ at: h.at, status: h.status, note: h.note || '' })),
     customer: { name: o.customer.name, address: o.customer.address },
-    items: o.items.map((i) => ({ title: payments.itemTitle(i), detail: payments.itemDetail(i), quantity: i.quantity, lineTotal: i.lineTotal, type: i.type })),
+    items: o.items.map((i) => ({ title: payments.itemTitle(i), detail: payments.itemDetail(i), quantity: i.quantity, lineTotal: i.lineTotal, type: i.type, ...(i.codes?.length ? { codes: i.codes } : {}) })),
     totals: o.totals,
     payment: { method: o.payment?.method || 'invoice', status: o.payment?.status || 'due', refunded: o.payment?.refunded || 0 },
     canPay: o.payment?.method === 'card' && o.payment.status === 'unpaid' && payments.enabled(s),
     paymentInstructions: o.payment?.status === 'due' ? s.checkout.paymentInstructions : '',
     tracking: o.tracking?.number ? o.tracking : null,
     steps: s.orders.statuses.filter((x) => x !== s.orders.awaitingPaymentStatus && x !== s.orders.cancelledStatus),
+    reviewable: s.store.allowProductReviews && (s.store.reviewAfterStatuses || []).includes(o.status)
+      ? [...new Map(o.items.filter((i) => i.type === 'product').map((i) => [i.productId, i.name])).entries()].map(([productId, name]) => ({
+        productId, name, reviewed: store.get().reviews.some((r) => r.orderId === o.id && r.productId === productId),
+      }))
+      : [],
   };
 }
 
@@ -670,6 +894,8 @@ app.get('/api/admin/status', (req, res) => {
     setupNeedsCode: none && !isLoopback(req),
     loggedIn: Boolean(me),
     username: me ? me.username : null,
+    twoStep: Boolean(me?.totp?.secret),
+    recoveryLeft: me?.totp?.recovery?.length ?? 0,
   });
 });
 
@@ -714,10 +940,49 @@ app.post(
       throw new HttpError(401, 'Wrong username or password.');
     }
     attempts.delete(ip);
+    if (a.totp?.secret) {
+      // Password was right; now the code from the authenticator app.
+      req.session = { pending: a.id, pv: a.sessionVersion, pat: Date.now() };
+      return res.json({ needCode: true });
+    }
     req.session = { uid: a.id, v: a.sessionVersion, seen: Date.now() };
     res.json({ ok: true });
   })
 );
+
+// Second step: a 6-digit code from the app, or a one-time recovery code.
+app.post('/api/admin/login/code', (req, res) => {
+  const ip = req.ip;
+  lockedOut(ip);
+  const s = req.session || {};
+  const a = store.get().admins.find((x) => x.id === s.pending && x.sessionVersion === s.pv);
+  if (!a || !a.totp?.secret || Date.now() - (s.pat || 0) > 5 * 60000) {
+    req.session = null;
+    throw new HttpError(401, 'That took too long. Please enter your password again.');
+  }
+  const code = String(req.body.code || '').trim();
+  let ok = false;
+  const step = totp.verify(a.totp.secret, code, a.totp.lastStep ?? -1);
+  if (step >= 0) {
+    a.totp.lastStep = step;
+    ok = true;
+  } else if (/[a-z]/i.test(code)) {
+    const h = totp.hashRecovery(code);
+    const i = (a.totp.recovery || []).indexOf(h);
+    if (i >= 0) {
+      a.totp.recovery.splice(i, 1);
+      ok = true;
+    }
+  }
+  if (!ok) {
+    recordFailure(ip);
+    throw new HttpError(401, 'That code is not right. Check the time on your phone, or use a recovery code.');
+  }
+  attempts.delete(ip);
+  store.save();
+  req.session = { uid: a.id, v: a.sessionVersion, seen: Date.now() };
+  res.json({ ok: true, recoveryLeft: a.totp.recovery?.length ?? 0 });
+});
 
 app.post('/api/admin/logout', (req, res) => {
   req.session = null;
@@ -752,7 +1017,72 @@ app.post(
 // ---------- admin users ----------
 
 app.get('/api/admin/users', (req, res) => {
-  res.json(store.get().admins.map((a) => ({ id: a.id, username: a.username, createdAt: a.createdAt || null, you: a.id === req.admin.id })));
+  res.json(store.get().admins.map((a) => ({ id: a.id, username: a.username, createdAt: a.createdAt || null, you: a.id === req.admin.id, twoStep: Boolean(a.totp?.secret) })));
+});
+
+// ---------- two-step login ----------
+
+// Start: a new secret and its QR code. Nothing changes until a code from the
+// app confirms it.
+app.post(
+  '/api/admin/2fa/start',
+  wrap(async (req, res) => {
+    const me = req.admin;
+    if (!(await bcrypt.compare(String(req.body.currentPassword || ''), me.passwordHash))) throw new HttpError(400, 'Your current password is wrong.');
+    const secret = totp.newSecret();
+    req.session.totpPending = secret;
+    const url = totp.otpauthUrl(secret, me.username, settings().general.siteName || 'Shop admin');
+    const qrSvg = await QRCode.toString(url, { type: 'svg', margin: 1, errorCorrectionLevel: 'M' });
+    res.json({ secret, qrSvg });
+  })
+);
+
+app.post('/api/admin/2fa/enable', (req, res) => {
+  const me = req.admin;
+  const secret = req.session.totpPending;
+  if (!secret) throw new HttpError(400, 'Start again: click "Turn on two-step login".');
+  const step = totp.verify(secret, req.body.code);
+  if (step < 0) throw new HttpError(400, 'That code is not right. Type the 6 digits the app shows now.');
+  const codes = totp.newRecoveryCodes();
+  me.totp = { secret, lastStep: step, recovery: codes.map(totp.hashRecovery), since: new Date().toISOString() };
+  delete req.session.totpPending;
+  store.save();
+  res.json({ recoveryCodes: codes });
+});
+
+app.post(
+  '/api/admin/2fa/recovery',
+  wrap(async (req, res) => {
+    const me = req.admin;
+    if (!me.totp?.secret) throw new HttpError(400, 'Two-step login is off.');
+    if (!(await bcrypt.compare(String(req.body.currentPassword || ''), me.passwordHash))) throw new HttpError(400, 'Your current password is wrong.');
+    const codes = totp.newRecoveryCodes();
+    me.totp.recovery = codes.map(totp.hashRecovery);
+    store.save();
+    res.json({ recoveryCodes: codes });
+  })
+);
+
+app.post(
+  '/api/admin/2fa/disable',
+  wrap(async (req, res) => {
+    const me = req.admin;
+    if (!(await bcrypt.compare(String(req.body.currentPassword || ''), me.passwordHash))) throw new HttpError(400, 'Your current password is wrong.');
+    delete me.totp;
+    store.save();
+    res.json({ ok: true });
+  })
+);
+
+// For a user who lost their phone and their recovery codes.
+app.post('/api/admin/users/:id/2fa-off', (req, res) => {
+  const a = store.get().admins.find((x) => x.id === req.params.id);
+  if (!a) throw new HttpError(404, 'User not found.');
+  if (a.id === req.admin.id) throw new HttpError(400, 'Turn yours off in the form above.');
+  delete a.totp;
+  a.sessionVersion += 1;
+  store.save();
+  res.json({ ok: true });
 });
 
 app.post(
@@ -881,6 +1211,7 @@ function cleanProduct(p, existing = {}) {
     colors: String(p.colors ?? existing.colors ?? '').slice(0, 1000),
     material: String(p.material ?? existing.material ?? '').slice(0, 100),
     dimensions: String(p.dimensions ?? existing.dimensions ?? '').slice(0, 200),
+    weightGrams: Math.max(0, num(p.weightGrams, existing.weightGrams ?? 0)),
     images: Array.isArray(p.images) ? p.images.filter((u) => typeof u === 'string').slice(0, 20) : existing.images || [],
     model: p.model === undefined ? existing.model || null : cleanModel(p.model),
     featured: Boolean(p.featured),
@@ -980,9 +1311,14 @@ function removeModelIfUnused(model) {
   for (const f of [`${model.id}.${model.ext}`, `${model.id}.hpv`]) fs.rm(path.join(store.MODEL_DIR, f), { force: true }, () => {});
 }
 
-app.post('/api/admin/media', imageUpload.array('images', 10), (req, res) => {
-  res.json({ urls: (req.files || []).map((f) => `/media/${f.filename}`) });
-});
+app.post(
+  '/api/admin/media',
+  imageUpload.array('images', 10),
+  wrap(async (req, res) => {
+    for (const f of req.files || []) await images.tidyUpload(f.path);
+    res.json({ urls: (req.files || []).map((f) => `/media/${f.filename}`) });
+  })
+);
 
 // ---------- admin orders and uploads ----------
 
@@ -1021,6 +1357,7 @@ app.put('/api/admin/orders/:id', (req, res) => {
   }
   if (req.body.paymentStatus && ['due', 'paid'].includes(req.body.paymentStatus) && o.payment?.method !== 'card') {
     o.payment = { ...(o.payment || { method: 'invoice' }), status: req.body.paymentStatus, ...(req.body.paymentStatus === 'paid' ? { paidAt: new Date().toISOString() } : {}) };
+    if (o.payment.status === 'paid') issueGiftCards(o);
   }
   store.save();
   let emailed = false;
@@ -1031,6 +1368,136 @@ app.put('/api/admin/orders/:id', (req, res) => {
     emailed = Boolean(s.notifications.emailEnabled && s.notifications.emailCustomerOnStatusChange && (s.notifications.statusEmailStatuses || []).includes(o.status));
   }
   res.json({ ...adminOrder(req, o), emailed });
+});
+
+// ---------- gift cards ----------
+
+app.get('/api/admin/giftcards', (req, res) => res.json(store.get().giftCards));
+
+app.post('/api/admin/giftcards', (req, res) => {
+  const amount = money(Number(req.body.amount));
+  if (!(amount > 0 && amount <= 10000)) throw new HttpError(400, 'Enter an amount.');
+  const email = String(req.body.recipientEmail || '').trim().slice(0, 200);
+  if (email && !EMAIL_RE.test(email)) throw new HttpError(400, 'Check the email address.');
+  const card = giftcards.create(store.get(), {
+    amount, recipientName: cleanText(req.body.recipientName, 100), recipientEmail: email, fromName: cleanText(req.body.fromName, 100),
+    message: cleanText(req.body.message, 500), source: 'admin', validMonths: Number(req.body.validMonths) || 0,
+  });
+  store.save();
+  if (req.body.send && email) sendGiftCard(card).catch((e) => console.error('Email failed:', e.message));
+  res.json(card);
+});
+
+app.put('/api/admin/giftcards/:code', (req, res) => {
+  const card = giftcards.find(store.get(), req.params.code);
+  if (!card) throw new HttpError(404, 'Gift card not found.');
+  if (typeof req.body.disabled === 'boolean') card.disabled = req.body.disabled;
+  if (req.body.balance != null) {
+    const b = money(Number(req.body.balance));
+    if (!(b >= 0)) throw new HttpError(400, 'Enter a balance of 0 or more.');
+    card.uses.push({ orderId: '', orderNumber: '', amount: money(card.balance - b), at: new Date().toISOString(), note: `Balance set to ${b.toFixed(2)} by ${req.admin.username}` });
+    card.balance = b;
+  }
+  store.save();
+  res.json(card);
+});
+
+app.post(
+  '/api/admin/giftcards/:code/send',
+  wrap(async (req, res) => {
+    const card = giftcards.find(store.get(), req.params.code);
+    if (!card) throw new HttpError(404, 'Gift card not found.');
+    if (!card.recipientEmail) throw new HttpError(400, 'This card has no email address.');
+    if (!(await sendGiftCard(card))) throw new HttpError(409, 'Email is not set up (Settings > Email notifications).');
+    res.json(card);
+  })
+);
+
+// ---------- inbox: quote requests and reviews ----------
+
+app.get('/api/admin/inbox', (req, res) => {
+  const d = store.get();
+  res.json({
+    requests: d.quoteRequests.map((r) => ({ ...r, fileUrl: r.upload && d.uploads[r.upload.id] ? `/api/admin/uploads/${encodeURIComponent(r.upload.id)}/download` : '' })),
+    reviews: d.reviews.map((r) => ({ ...r, productName: d.products.find((p) => p.id === r.productId)?.name || '(deleted product)' })),
+  });
+});
+app.put('/api/admin/requests/:id', (req, res) => {
+  const r = store.get().quoteRequests.find((x) => x.id === req.params.id);
+  if (!r) return res.status(404).json({ error: 'Request not found.' });
+  if (['open', 'replied', 'closed'].includes(req.body.status)) r.status = req.body.status;
+  if (typeof req.body.notes === 'string') r.notes = req.body.notes.slice(0, 4000);
+  store.save();
+  res.json(r);
+});
+app.delete('/api/admin/requests/:id', (req, res) => {
+  const d = store.get();
+  const r = d.quoteRequests.find((x) => x.id === req.params.id);
+  if (!r) return res.status(404).json({ error: 'Request not found.' });
+  // Its file goes back to the normal clean-up rules.
+  if (r.upload && d.uploads[r.upload.id]) delete d.uploads[r.upload.id].requestId;
+  d.quoteRequests = d.quoteRequests.filter((x) => x !== r);
+  store.save();
+  res.json({ ok: true });
+});
+app.put('/api/admin/reviews/:id', (req, res) => {
+  const r = store.get().reviews.find((x) => x.id === req.params.id);
+  if (!r) return res.status(404).json({ error: 'Review not found.' });
+  if (typeof req.body.approved === 'boolean') r.approved = req.body.approved;
+  if (typeof req.body.reply === 'string') r.reply = req.body.reply.slice(0, 2000);
+  store.save();
+  res.json(r);
+});
+app.delete('/api/admin/reviews/:id', (req, res) => {
+  const d = store.get();
+  d.reviews = d.reviews.filter((x) => x.id !== req.params.id);
+  store.save();
+  res.json({ ok: true });
+});
+
+// Printable invoice or packing slip.
+app.get('/api/admin/orders/:id/document', (req, res) => {
+  const o = store.get().orders.find((x) => x.id === req.params.id);
+  if (!o) return res.status(404).json({ error: 'Order not found.' });
+  res.type('html').send(documents.render(settings(), o, req.query.type === 'invoice' ? 'invoice' : 'slip'));
+});
+
+// Tick an item off in the print queue.
+app.put('/api/admin/orders/:id/items/:n', (req, res) => {
+  const o = store.get().orders.find((x) => x.id === req.params.id);
+  const item = o?.items[Number(req.params.n)];
+  if (!item) return res.status(404).json({ error: 'Item not found.' });
+  item.printed = Boolean(req.body.printed);
+  store.save();
+  res.json({ printed: item.printed });
+});
+
+// Everything still to print, oldest order first, with material totals.
+app.get('/api/admin/queue', (req, res) => {
+  const s = settings();
+  const want = new Set(s.orders.printQueueStatuses || []);
+  const products = store.get().products;
+  const rows = [];
+  for (const o of [...store.get().orders].sort((a, b) => a.createdAt.localeCompare(b.createdAt))) {
+    if (!want.has(o.status)) continue;
+    o.items.forEach((i, n) => {
+      if (i.type === 'giftcard') return;
+      const p = i.type === 'product' ? products.find((x) => x.id === i.productId) : null;
+      const material = i.type === 'custom' ? i.options.materialName : i.type === 'product' ? p?.material || '' : 'Keychain';
+      const color = i.type === 'custom' ? i.options.color : i.type === 'product' ? i.color : `${i.baseColor} + ${i.textColor}`;
+      const grams = i.type === 'custom' ? i.estimate.grams : i.type === 'keychain' ? Number(s.keychains.weightGrams) || 0 : Number(p?.weightGrams) || 0;
+      const days = i.type === 'custom' ? i.estimate.turnaroundDays : null;
+      rows.push({
+        orderId: o.id, number: o.number, status: o.status, createdAt: o.createdAt, customer: o.customer.name, n,
+        type: i.type, title: payments.itemTitle(i), detail: payments.itemDetail(i), quantity: i.quantity,
+        material, color, grams: Math.round(grams * i.quantity), hours: i.type === 'custom' ? Math.round(i.estimate.hours * i.quantity * 10) / 10 : null,
+        dueBy: days ? new Date(Date.parse(o.createdAt) + days * 86400000).toISOString() : null,
+        printed: Boolean(i.printed), rush: Boolean(i.options?.rush),
+        file: i.type === 'custom' ? `/api/admin/uploads/${encodeURIComponent(i.uploadId)}/download` : i.type === 'keychain' ? `/api/admin/orders/${encodeURIComponent(o.id)}/keychain/${n}?format=3mf` : '',
+      });
+    });
+  }
+  res.json(rows);
 });
 
 // Refund a card payment, in full or in part, through Stripe.
@@ -1084,7 +1551,7 @@ app.get('/api/admin/stats', (req, res) => {
   const items = new Map();
   for (const o of sales) {
     for (const i of o.items) {
-      const name = i.type === 'product' ? i.name : i.type === 'keychain' ? 'Custom keychains' : 'Custom prints (uploads)';
+      const name = i.type === 'product' ? i.name : i.type === 'keychain' ? 'Custom keychains' : i.type === 'giftcard' ? 'Gift cards' : 'Custom prints (uploads)';
       const row = items.get(name) || { name, quantity: 0, revenue: 0 };
       row.quantity += i.quantity;
       row.revenue = money(row.revenue + i.lineTotal);
@@ -1198,11 +1665,28 @@ app.get('/vendor/keychain-fonts/:file', (req, res) => {
   res.set('Cache-Control', 'public, max-age=2592000');
   res.type('font/woff').sendFile(keychain.fontPath(id));
 });
-app.use('/media', express.static(store.MEDIA_DIR, { maxAge: '7d' }));
+// Uploaded pictures never change under the same name, so browsers and
+// Cloudflare may keep them for a long time.
+app.get(
+  '/media/:file',
+  wrap(async (req, res, next) => {
+    if (!req.query.w) return next();
+    const out = await images.sized(req.params.file, req.query.w);
+    if (!out) return next();
+    res.set('Cache-Control', 'public, max-age=31536000, immutable');
+    res.type('image/webp').sendFile(out);
+  })
+);
+app.use('/media', (req, res, next) => (req.path.startsWith('/.') ? res.status(404).end() : next()), express.static(store.MEDIA_DIR, { maxAge: '365d', immutable: true }));
 app.get('/sitemap.xml', (req, res) => res.type('application/xml').send(seo.sitemap(settings(), store.get(), baseUrl(req))));
 app.get('/robots.txt', (req, res) => res.type('text').send(seo.robots(baseUrl(req))));
 app.use(seo.pages(settings, store.get, baseUrl));
-app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'] }));
+// Site files: browsers check back for changes (cheap, thanks to ETags), so
+// updates show up straight away; fonts and libraries are kept longer above.
+app.use(express.static(path.join(__dirname, 'public'), {
+  extensions: ['html'],
+  setHeaders: (res, file) => res.set('Cache-Control', /\.(woff2?|png|jpe?g|svg|webp|ico)$/.test(file) ? 'public, max-age=86400' : 'public, max-age=0, must-revalidate'),
+}));
 
 app.use('/api', (req, res) => res.status(404).json({ error: 'Not found.' }));
 app.use((req, res) => res.status(404).sendFile(path.join(__dirname, 'public', '404.html')));
@@ -1230,7 +1714,7 @@ function cleanOldUploads() {
   const d = store.get();
   let changed = false;
   for (const u of Object.values(d.uploads)) {
-    if (u.orderId) continue;
+    if (u.orderId || u.requestId) continue;
     const expired = u.keptAt
       ? days > 0 && now - Date.parse(u.keptAt) > days * 86400000
       : minutes > 0 && now - Date.parse(u.createdAt) > minutes * 60000;
@@ -1258,6 +1742,7 @@ function cleanOrphanModels() {
   }
 }
 setInterval(cleanOrphanModels, 3600000).unref();
+setInterval(images.cleanSizes, 6 * 3600000).unref();
 cleanOrphanModels();
 
 setInterval(cleanOldUploads, 60000).unref();

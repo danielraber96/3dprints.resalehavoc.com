@@ -2,12 +2,15 @@
 
 A storefront for custom 3D prints, plus instant quotes for customers' own models.
 
+**Setting it up?** See [MANUAL-SETUP.md](MANUAL-SETUP.md) for the steps that need your accounts (Cloudflare, Stripe, email, Google).
+
 - **Shop:** products with photos, colors, stock, categories, search and sorting. A product can also have a 3D model. Customers can turn it around in a 3D view, but the file itself is never sent to them (see below).
 - **Instant quote:** customers upload an STL, OBJ or 3MF file. They can rotate and zoom an interactive 3D preview and get a price right away. The price is based on material, color, infill, layer height, finish, quantity, supports and rush.
 - **Cart and checkout:** store items, keychains and custom prints go in one order. The server recomputes every price, so a customer can't change one in their browser. Customers pay by card through Stripe, or choose to pay later if you allow it. Discount codes work at checkout.
 - **Order tracking:** each order has a private page (linked in the customer's emails) with its status, history, tracking number and a Pay button if it isn't paid yet. No account needed.
+- **Gift cards, reviews and quote requests:** gift cards emailed with a code, product reviews from real customers, and "ask us for a quote" requests in an admin inbox.
 - **Emails:** a confirmation to the customer and a notice to you for each order, and an email to the customer when the status changes.
-- **Admin** (`/admin`): requires your own login. It has a sales dashboard with CSV export and backups, orders (status, tracking, payments and refunds, private notes, model downloads), products, uploaded files, admin users, and a settings page with every option: branding and colors, pricing formula, printer, materials, infill, layer heights, finishes, shipping, tax, checkout, email notifications, security, SEO, social links and policies. Settings can be backed up and restored.
+- **Admin** (`/admin`): requires your own login. It has a sales dashboard with CSV export and backups, orders (status, tracking, payments and refunds, private notes, model downloads, invoices and packing slips), a print queue, an inbox, products, gift cards, uploaded files, admin users, and a settings page with every option: branding and colors, pricing formula, printer, materials, infill, layer heights, finishes, shipping, tax, checkout, email notifications, security, SEO, social links and policies. Settings can be backed up and restored.
 
 ## Run it on your Mac
 
@@ -141,13 +144,37 @@ How it works:
 - **Emails** (Settings → Email notifications): fill in your email provider's SMTP details and send a test. The customer gets an order confirmation with a "Track your order" button, and an email when the order moves to one of the statuses you pick (Printing, Shipped and so on). Each order's screen has a checkbox to skip the email for one change.
 - **Tracking**: in an order, pick the carrier and type the tracking number. The customer's order page and the "Shipped" email link straight to the carrier's tracking page. Carriers and their tracking links are in Settings → Orders.
 
+## Gift cards, reviews, quote requests and the print queue
+
+- **Gift cards** (Shop menu → Gift cards, page `/gift-card`): customers pick an amount, add a name, email and message, and pay like any other item. Nothing is shipped. Once the order is paid, a code like `ABCD-EFGH-2345` is made and emailed to the recipient (or to the buyer if they left the email empty), and it also shows on the buyer's order page. Codes are typed in the cart and pay for anything, shipping and tax included; what is left stays on the card. If an order paid partly by gift card is cancelled or never paid, the amount goes back on the card. **Admin → Gift cards** lists every card, makes new ones (for giveaways or to make up for a problem), sets a balance, emails a card again or turns one off. Amounts, the custom amount range and expiry are in Settings → Gift cards.
+- **Product reviews**: when an order reaches Ready, Shipped or Completed (Settings → Shop), the customer's order page asks "How did we do?". Reviews wait in **Admin → Inbox** until you approve them, and you can post a public reply. Approved reviews and the star rating show on the product page.
+- **Quote requests**: on the quote page, "Ask us for a quote" sends you a message with the uploaded file attached (and its instant price), for jobs that don't fit the instant quote. They arrive in **Admin → Inbox** and by email; reply by email from there. The file is kept until you delete the request.
+- **Print queue** (Admin → Print queue): everything that still has to be printed, oldest first, with the filament needed by material and color, print time, files to download and a tick box per item.
+- **Invoices and packing slips**: buttons in each order open a printable page (Print → Save as PDF to email it). Your business address and contact details from Settings → General appear at the top.
+- **Low-stock emails**: when a product's stock drops to the level in Settings → Shop, you get an email.
+
+## Shipping by weight
+
+Each delivery option has a base price that covers up to **Included kg**, then **Price per extra kg** for every started kilo above that, and an optional **Max kg** (an envelope option can stop at 0.5 kg, for example). The parcel weight is the products' weights (set on each product), the keychains' weight and the estimated weight of custom prints, plus **Packaging grams**. The cart updates the prices as the cart changes. Options saved before this change keep their flat price until you fill in the new fields.
+
+## Security
+
+- **Two-step login**: Admin → Account & users → Two-step login. Scan the QR code with an authenticator app, then save the 8 recovery codes it shows. After that, logging in needs your password and a 6-digit code. Another admin can turn it off for someone who lost their phone; on the Mac, `npm run create-admin` resetting a password also turns it off.
+- Changes to the admin are only accepted from the site's own pages (a second layer on top of the login cookie), and pages send a Content-Security-Policy and, over HTTPS, HSTS.
+- Put Cloudflare Access in front of `/admin` for one more lock (see MANUAL-SETUP.md).
+
+## Speed
+
+Pictures are served as resized WebP copies that fit the space they fill (and sharper ones for Retina screens), cached by browsers and Cloudflare for a year. If the picture tool (`sharp`) can't be installed, the original pictures are used. Optional: Cloudflare Web Analytics (Settings → Search engines) for visitor numbers without cookies.
+
 ## Where things are stored
 
 Everything the site saves goes in the `data/` folder, which is not committed to git:
 
 - `data/db.json`: settings, products, orders, admin users (passwords are hashed)
 - `data/uploads/`: customers' model files
-- `data/media/`: product photos
+- `data/media/`: product photos (resized when uploaded so none is wider than 2400 px)
+- `data/media-sizes/`: smaller WebP copies of the photos, made the first time a page asks for them. Safe to delete; they are made again.
 
 - `data/backups/`: a copy of `db.json` made every day, kept for 30 days (Settings → Backups). The **Dashboard** lists them, with a download link and a **Back up now** button.
 
