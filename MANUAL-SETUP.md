@@ -6,6 +6,7 @@ The code side is done. These steps need your accounts, your DNS or your phone, s
 
 - [ ] On the Mac, in `~/Websites/3dprints.resalehavoc.com`, run `npm run setup-tunnel` and log in to Cloudflare in the browser window it opens (pick resalehavoc.com).
 - [ ] Open https://3dshop.resalehavoc.com and check it loads.
+- [ ] Cloudflare → resalehavoc.com → **Caching → Configuration → Browser Cache TTL** → set to **Respect Existing Headers**. The site already tells browsers how long to keep each file; Cloudflare's default (4 hours) overrides that.
 - [ ] Admin → Settings → General: **Public URL** = `https://3dshop.resalehavoc.com`. While there, fill in **Business address**, **Contact email** and **Contact phone**: they go on invoices, packing slips and emails.
 
 ## 2. Lock the admin down

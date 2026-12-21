@@ -24,6 +24,7 @@ const totp = require('./lib/totp');
 const images = require('./lib/images');
 const documents = require('./lib/documents');
 const giftcards = require('./lib/giftcards');
+const assets = require('./lib/assets');
 const QRCode = require('qrcode');
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -1680,6 +1681,12 @@ app.get(
 app.use('/media', (req, res, next) => (req.path.startsWith('/.') ? res.status(404).end() : next()), express.static(store.MEDIA_DIR, { maxAge: '365d', immutable: true }));
 app.get('/sitemap.xml', (req, res) => res.type('application/xml').send(seo.sitemap(settings(), store.get(), baseUrl(req))));
 app.get('/robots.txt', (req, res) => res.type('text').send(seo.robots(baseUrl(req))));
+app.use(assets.middleware());
+// The admin page, stamped like the others.
+app.get(['/admin', '/admin/', '/admin/index.html'], (req, res) => {
+  if (req.path === '/admin') return res.redirect(301, '/admin/');
+  assets.sendPage(res, 'admin/index.html');
+});
 app.use(seo.pages(settings, store.get, baseUrl));
 // Site files: browsers check back for changes (cheap, thanks to ETags), so
 // updates show up straight away; fonts and libraries are kept longer above.
@@ -1689,7 +1696,7 @@ app.use(express.static(path.join(__dirname, 'public'), {
 }));
 
 app.use('/api', (req, res) => res.status(404).json({ error: 'Not found.' }));
-app.use((req, res) => res.status(404).sendFile(path.join(__dirname, 'public', '404.html')));
+app.use((req, res) => assets.sendPage(res, '404.html', 404));
 
 // eslint-disable-next-line no-unused-vars
 app.use((err, req, res, next) => {

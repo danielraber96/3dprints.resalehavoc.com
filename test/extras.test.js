@@ -229,3 +229,19 @@ test('gift card page is served and listed', async () => {
   assert.match(r.text, /<title>Gift cards \| /);
   assert.match((await req('GET', '/sitemap.xml', null, { anon: true })).text, /\/gift-card/);
 });
+
+test('scripts and styles carry a version, so updates never mix old and new files', async () => {
+  const home = await req('GET', '/', null, { anon: true });
+  const v = home.text.match(/\/js\/common\.js\?v=([a-f0-9]{10})/)?.[1];
+  assert.ok(v, 'home page asks for a stamped common.js');
+  assert.match(home.text, new RegExp(`/css/site\\.css\\?v=${v}`));
+  let r = await req('GET', `/js/common.js?v=${v}`, null, { anon: true });
+  assert.match(r.headers.get('cache-control'), /immutable/);
+  r = await req('GET', '/js/common.js?v=old', null, { anon: true });
+  assert.strictEqual(r.headers.get('cache-control'), 'no-cache');
+  const admin = await req('GET', '/admin/', null, { anon: true });
+  assert.match(admin.text, new RegExp(`/admin/admin\\.js\\?v=${v}`));
+  r = await req('GET', '/admin/admin.js', null, { anon: true });
+  assert.match(r.text, new RegExp(`from '/js/common\\.js\\?v=${v}'`));
+  assert.strictEqual((await req('GET', '/nope', null, { anon: true })).status, 404);
+});
