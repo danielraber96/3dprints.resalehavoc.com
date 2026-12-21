@@ -73,6 +73,15 @@ p { margin: 0 0 1em; }
 .site-nav a { color: var(--text); text-decoration: none; padding: 9px 15px; border-radius: 999px; font-weight: 700; }
 .site-nav a:hover { background: var(--soft); }
 .site-nav a.active { background: var(--primary-soft); color: color-mix(in srgb, var(--primary) 80%, var(--text)); }
+.nav-group { position: relative; }
+.nav-group-btn { font: inherit; font-weight: 700; color: var(--text); background: none; border: 0; padding: 9px 15px; border-radius: 999px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+.nav-group-btn:hover, .nav-group.open .nav-group-btn { background: var(--soft); }
+.nav-group-btn.active { background: var(--primary-soft); color: color-mix(in srgb, var(--primary) 80%, var(--text)); }
+.nav-group-btn .caret { font-size: .75em; transition: transform .15s; }
+.nav-group.open .caret { transform: rotate(180deg); }
+.nav-menu { display: none; position: absolute; top: calc(100% + 8px); left: 0; min-width: 230px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); padding: 6px; z-index: 40; flex-direction: column; }
+.nav-group.open .nav-menu { display: flex; }
+.site-nav .nav-menu a { border-radius: calc(var(--radius) - 6px); padding: 10px 14px; display: flex; gap: 10px; align-items: center; white-space: nowrap; }
 .site-nav a.cart-link { background: var(--text); color: var(--bg); margin-left: 6px; display: inline-flex; align-items: center; gap: 6px; }
 .site-nav a.cart-link:hover { background: color-mix(in srgb, var(--text) 85%, var(--bg)); }
 .cart-count { background: var(--primary); color: var(--on-primary); border-radius: 999px; font-size: .75rem; padding: 0 7px; min-width: 20px; text-align: center; line-height: 20px; font-weight: 800; }
@@ -81,6 +90,11 @@ p { margin: 0 0 1em; }
   .nav-toggle { display: block; }
   .site-nav { display: none; position: absolute; left: 12px; right: 12px; top: calc(100% + 6px); flex-direction: column; align-items: stretch; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); padding: 8px; }
   .site-nav.open { display: flex; }
+  /* On phones the products menu is always open, as a small indented list. */
+  .nav-group-btn { width: 100%; justify-content: flex-start; pointer-events: none; color: var(--muted); font-size: .85rem; text-transform: uppercase; letter-spacing: .04em; padding: 8px 15px 2px; }
+  .nav-group-btn.active { background: none; color: var(--muted); }
+  .nav-group-btn .caret { display: none; }
+  .nav-menu { display: flex; position: static; box-shadow: none; border: 0; padding: 0 0 4px 8px; min-width: 0; background: none; }
   .site-nav a.cart-link { margin: 4px 0 0; justify-content: center; }
 }
 

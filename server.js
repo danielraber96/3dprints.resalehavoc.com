@@ -279,7 +279,7 @@ app.get('/api/quote/saved/:id/file', (req, res) => {
 });
 
 // Price a cart. Every price is computed here; the browser's numbers are never trusted.
-function priceItems(items) {
+async function priceItems(items) {
   const d = store.get();
   const s = settings();
   if (!Array.isArray(items) || !items.length) throw new HttpError(400, 'Your cart is empty.');
@@ -307,7 +307,7 @@ function priceItems(items) {
       if (!s.keychains.enabled) { problems.push('Custom keychains are not available right now.'); continue; }
       let design;
       try {
-        design = keychain.cleanDesign(s.keychains, raw);
+        design = await keychain.cleanDesign(s.keychains, raw);
       } catch (e) {
         if (!(e instanceof keychain.DesignError)) throw e;
         problems.push(`Keychain "${String(raw.text || '').slice(0, 40)}": ${e.message}`);
@@ -325,7 +325,7 @@ function priceItems(items) {
 app.post(
   '/api/cart/price',
   wrap(async (req, res) => {
-    const { priced, problems } = priceItems(req.body.items);
+    const { priced, problems } = await priceItems(req.body.items);
     const totals = orderTotals(settings(), priced.map((i) => i.lineTotal), req.body.shippingId);
     res.json({ items: priced, problems, totals, shippingOptions: shippingOptions(settings()) });
   })
@@ -350,7 +350,7 @@ app.post(
     if (s.checkout.requireShippingAddress && req.body.shippingId !== 'pickup' && !customer.address) throw new HttpError(400, 'Enter a shipping address.');
     if (s.checkout.termsCheckboxRequired && !req.body.acceptedTerms) throw new HttpError(400, 'Please accept the terms to place your order.');
 
-    const { priced, problems } = priceItems(req.body.items);
+    const { priced, problems } = await priceItems(req.body.items);
     if (problems.length) throw new HttpError(409, problems.join(' '));
     const totals = orderTotals(s, priced.map((i) => i.lineTotal), req.body.shippingId);
 

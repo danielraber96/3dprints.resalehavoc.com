@@ -126,68 +126,117 @@ export const DEFAULT_DIMENSIONS = {
 };
 
 // Returns the 2D outlines of the base and the letters, plus the overall size.
+// Two ways to size a keychain:
+//  - maxLengthMm + maxHeightMm (current): the keychain fits that overall size
+//    and the letters scale to fill it. Tags and pills are always exactly that
+//    size; outlines follow the letters, so short words come out shorter.
+//  - letterHeightMm + maxTextWidthMm (older orders): fixed letter height,
+//    shrunk only when the text is too wide.
 export function keychainShapes({ font, text, shape = 'outline', dims = {}, ClipperLib: C }) {
   const d = { ...DEFAULT_DIMENSIONS, ...dims };
   const capUnits = font.tables.os2?.sCapHeight || (font.charToGlyph('H').getBoundingBox().y2) || font.unitsPerEm * 0.7;
-  let fontSize = (d.letterHeightMm * font.unitsPerEm) / capUnits;
-
-  let polys = flatten(font.getPath(text, 0, 0, fontSize).commands);
-  if (!polys.length) return null;
-  let textPaths = clip(C, C.ClipType.ctUnion, polys.map(toClip));
-  if (!textPaths.length) return null;
-
   const bounds = (paths) => {
     const b = C.Clipper.GetBounds(paths);
     return { minX: b.left / SCALE, maxX: b.right / SCALE, minY: b.top / SCALE, maxY: b.bottom / SCALE };
   };
-  let tb = bounds(textPaths);
-  const width = tb.maxX - tb.minX;
-  if (width > d.maxTextWidthMm) {
-    const k = d.maxTextWidthMm / width;
-    fontSize *= k;
-    polys = flatten(font.getPath(text, 0, 0, fontSize).commands);
-    textPaths = clip(C, C.ClipType.ctUnion, polys.map(toClip));
-    tb = bounds(textPaths);
-  }
+  // Text outlines with capital letters letterH mm tall.
+  const textAt = (letterH) => {
+    const polys = flatten(font.getPath(text, 0, 0, (letterH * font.unitsPerEm) / capUnits).commands);
+    if (!polys.length) return null;
+    const paths = clip(C, C.ClipType.ctUnion, polys.map(toClip));
+    return paths.length ? { paths, b: bounds(paths) } : null;
+  };
+  const moved = (paths, dx, dy) => paths.map((p) => p.map((q) => ({ X: q.X + Math.round(dx * SCALE), Y: q.Y + Math.round(dy * SCALE) })));
+  const w = (b) => b.maxX - b.minX;
+  const h = (b) => b.maxY - b.minY;
 
   const holeR = d.holeDiameterMm / 2;
   const ringR = holeR + d.ringWallMm;
-  const midY = (tb.minY + tb.maxY) / 2;
-  let basePaths;
-  let hole;
+  const pill = shape === 'pill';
+  const fixed = d.maxLengthMm > 0 && d.maxHeightMm > 0;
 
-  if (shape === 'outline') {
-    // Letters grown by the border, joined by a bar so separate words stay
-    // in one piece, with a ring on the left for the key ring.
-    const cx = tb.minX - holeR - Math.max(0.8, d.borderMm * 0.5);
-    const barH = Math.max(2, (tb.maxY - tb.minY) * 0.3);
-    basePaths = outers(C, [
-      ...offset(C, textPaths, d.borderMm),
-      circle(cx, midY, ringR),
-      rect(cx, midY - barH / 2, tb.maxX - d.borderMm * 0.5, midY + barH / 2),
-    ]);
-    hole = circle(cx, midY, holeR);
-  } else {
+  // Outline base around the letters, with a ring on the left.
+  const outlineBase = (t) => {
+    const midY = (t.b.minY + t.b.maxY) / 2;
+    const cx = t.b.minX - holeR - Math.max(0.8, d.borderMm * 0.5);
+    const barH = Math.max(2, h(t.b) * 0.3);
+    return {
+      basePaths: outers(C, [
+        ...offset(C, t.paths, d.borderMm),
+        circle(cx, midY, ringR),
+        rect(cx, midY - barH / 2, t.b.maxX - d.borderMm * 0.5, midY + barH / 2),
+      ]),
+      hole: circle(cx, midY, holeR),
+    };
+  };
+  // Where the hole sits on a tag or pill of height H, from its left edge.
+  const holeInset = (H) => (pill ? Math.max(H / 2, d.ringWallMm + holeR) : d.ringWallMm + holeR);
+  const plate = (x0, y0, x1, y1) => {
+    const H = y1 - y0;
+    return {
+      basePaths: roundedRect(C, x0, y0, x1, y1, pill ? H / 2 : Math.min(4, H / 4)),
+      hole: circle(x0 + holeInset(H), (y0 + y1) / 2, holeR),
+    };
+  };
+
+  let letterH = fixed ? 10 : d.letterHeightMm;
+  let t = textAt(letterH);
+  if (!t) return null;
+  let layout;
+
+  if (fixed && shape === 'outline') {
+    // The ring and border add a fixed amount around the letters; scale the
+    // letters so everything fits. Twice, as the ring can stick out more
+    // than the border on short text.
+    for (let i = 0; i < 2; i++) {
+      const all = bounds(outlineBase(t).basePaths);
+      const k = Math.min((d.maxLengthMm - (w(all) - w(t.b))) / w(t.b), (d.maxHeightMm - (h(all) - h(t.b))) / h(t.b));
+      if (!(k > 0)) return null;
+      letterH *= k * (i === 0 ? 1 : 0.999);
+      t = textAt(letterH);
+    }
+    layout = outlineBase(t);
+  } else if (fixed) {
+    // A plate of exactly the chosen size; letters fill the space right of
+    // the hole and are centred in it.
+    const L = d.maxLengthMm;
+    const H = d.maxHeightMm;
     const pad = d.borderMm + 0.5;
-    const y0 = tb.minY - pad;
-    const y1 = tb.maxY + pad;
-    const h = y1 - y0;
-    const pill = shape === 'pill';
-    const holeInset = pill ? Math.max(h / 2, d.ringWallMm + holeR) : d.ringWallMm + holeR;
-    const x0 = tb.minX - pad - holeInset - holeR;
-    const x1 = tb.maxX + pad;
-    basePaths = roundedRect(C, x0, y0, x1, y1, pill ? h / 2 : Math.min(4, h / 4));
-    hole = circle(x0 + holeInset, (y0 + y1) / 2, holeR);
+    const areaX0 = holeInset(H) + holeR + 1;
+    const areaW = L - areaX0 - pad;
+    const areaH = H - 2 * pad;
+    if (!(areaW > 0 && areaH > 0)) return null;
+    letterH *= Math.min(areaW / w(t.b), areaH / h(t.b));
+    t = textAt(letterH);
+    const dx = areaX0 + (areaW - w(t.b)) / 2 - t.b.minX;
+    const dy = pad + (areaH - h(t.b)) / 2 - t.b.minY;
+    t = { paths: moved(t.paths, dx, dy), b: { minX: t.b.minX + dx, maxX: t.b.maxX + dx, minY: t.b.minY + dy, maxY: t.b.maxY + dy } };
+    layout = plate(0, 0, L, H);
+  } else {
+    if (w(t.b) > d.maxTextWidthMm) {
+      letterH *= d.maxTextWidthMm / w(t.b);
+      t = textAt(letterH);
+    }
+    if (shape === 'outline') {
+      layout = outlineBase(t);
+    } else {
+      const pad = d.borderMm + 0.5;
+      const y0 = t.b.minY - pad;
+      const y1 = t.b.maxY + pad;
+      const x0 = t.b.minX - pad - holeInset(y1 - y0) - holeR;
+      layout = plate(x0, y0, t.b.maxX + pad, y1);
+    }
   }
 
-  const baseTree = clip(C, C.ClipType.ctDifference, basePaths, [hole], true);
-  const textTree = clip(C, C.ClipType.ctDifference, textPaths, [hole], true);
-  const all = bounds(basePaths);
+  const baseTree = clip(C, C.ClipType.ctDifference, layout.basePaths, [layout.hole], true);
+  const textTree = clip(C, C.ClipType.ctDifference, t.paths, [layout.hole], true);
+  const all = bounds(layout.basePaths);
   return {
     base: treeToShapes(baseTree),
     letters: treeToShapes(textTree),
-    size: [all.maxX - all.minX, all.maxY - all.minY, d.baseThicknessMm + d.textRaiseMm],
+    size: [w(all), h(all), d.baseThicknessMm + d.textRaiseMm],
     center: [(all.minX + all.maxX) / 2, (all.minY + all.maxY) / 2],
+    letterHeightMm: letterH,
     dims: d,
   };
 }
@@ -202,5 +251,5 @@ export function keychainGeometries(options) {
   const letters = new THREE.ExtrudeGeometry(s.letters, { depth: textRaiseMm, bevelEnabled: false, curveSegments: 1 });
   base.translate(-s.center[0], -s.center[1], 0);
   letters.translate(-s.center[0], -s.center[1], baseThicknessMm);
-  return { base, letters, size: s.size };
+  return { base, letters, size: s.size, letterHeightMm: s.letterHeightMm };
 }

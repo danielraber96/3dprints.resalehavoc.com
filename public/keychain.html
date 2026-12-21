@@ -50,10 +50,10 @@
           <label>Size</label>
           <div class="chips kc-sizes" id="sizes"></div>
           <div class="kc-custom hidden" id="custom-size">
-            <label for="custom-h">Letter height</label>
+            <label for="custom-h">Length</label>
             <div class="kc-custom-row">
-              <input id="custom-range" type="range" step="0.5" aria-label="Letter height">
-              <div class="kc-mm"><input id="custom-h" type="number" step="0.5"><span>mm</span></div>
+              <input id="custom-range" type="range" step="1" aria-label="Length">
+              <div class="kc-mm"><input id="custom-h" type="number" step="1"><span>mm</span></div>
             </div>
             <div class="muted" id="custom-hint" style="font-size:.85rem"></div>
           </div>
@@ -102,16 +102,17 @@
         baseColor: info.colors.includes(k.defaultBaseColor) ? k.defaultBaseColor : info.colors[0] || '',
         textColor: info.colors.includes(k.defaultTextColor) ? k.defaultTextColor : info.colors[1] || info.colors[0] || '',
         size: info.defaultSize,
-        customH: Math.min(Math.max(k.customIncludedLetterHeightMm, k.customMinLetterHeightMm), k.customMaxLetterHeightMm),
+        customLength: Math.min(Math.max(k.customIncludedLengthMm, k.customMinLengthMm), k.customMaxLengthMm),
       };
       // The chosen size as letter height and max text width (same rules as the server).
       function chosenSize() {
         if (state.size === 'custom') {
-          const h = Math.round(state.customH * 2) / 2;
-          return { letterHeightMm: h, maxTextWidthMm: Math.round(h * info.widthPerLetterMm), name: `Custom (${h} mm letters)` };
+          const len = Math.round(state.customLength);
+          const h = Math.round(len * info.heightPerLength * 10) / 10;
+          return { maxLengthMm: len, maxHeightMm: h, name: `Custom size (${len} × ${h} mm)`, short: 'Custom' };
         }
         const z = info.sizes.find((x) => x.id === state.size) || info.sizes[0];
-        return { letterHeightMm: z.letterHeightMm, maxTextWidthMm: z.maxTextWidthMm, name: `${z.name} size` };
+        return { maxLengthMm: z.lengthMm, maxHeightMm: z.heightMm, name: `${z.name} size`, short: z.name };
       }
       const dims = () => ({
         ...chosenSize(), baseThicknessMm: k.baseThicknessMm,
@@ -121,17 +122,17 @@
       // ----- sizes -----
       const sizeExtra = (z) => (z.extraPrice > 0 ? `<small>+${esc(money(z.extraPrice, s))}</small>` : '');
       $('#sizes').innerHTML = info.sizes.map((z) =>
-        `<button type="button" data-size="${esc(z.id)}"><span>${esc(z.name)} ${sizeExtra(z)}</span><small class="muted">${esc(String(z.letterHeightMm))} mm letters</small></button>`).join('')
-        + (k.allowCustomSize ? `<button type="button" data-size="custom"><span>Custom</span><small class="muted">${esc(String(k.customMinLetterHeightMm))}–${esc(String(k.customMaxLetterHeightMm))} mm</small></button>` : '');
+        `<button type="button" data-size="${esc(z.id)}"><span>${esc(z.name)} ${sizeExtra(z)}</span><small class="muted">${esc(String(z.lengthMm))} × ${esc(String(z.heightMm))} mm</small></button>`).join('')
+        + (k.allowCustomSize ? `<button type="button" data-size="custom"><span>Custom</span><small class="muted">${esc(String(k.customMinLengthMm))}–${esc(String(k.customMaxLengthMm))} mm long</small></button>` : '');
       if (!info.sizes.length && !k.allowCustomSize) $('#size-field').classList.add('hidden');
       for (const el of [$('#custom-range'), $('#custom-h')]) {
-        el.min = k.customMinLetterHeightMm;
-        el.max = k.customMaxLetterHeightMm;
-        el.value = state.customH;
+        el.min = k.customMinLengthMm;
+        el.max = k.customMaxLengthMm;
+        el.value = state.customLength;
       }
       $('#custom-hint').textContent = k.customPricePerExtraMm > 0
-        ? `Height of a capital letter. Includes ${k.customIncludedLetterHeightMm} mm, then ${money(k.customPricePerExtraMm, s)} for each extra mm.`
-        : 'Height of a capital letter.';
+        ? `End to end, ring included. The height follows the length. Includes ${k.customIncludedLengthMm} mm, then ${money(k.customPricePerExtraMm, s)} for each extra mm.`
+        : 'End to end, ring included. The height follows the length.';
       $('#sizes').addEventListener('click', (e) => {
         const b = e.target.closest('button[data-size]');
         if (!b) return;
@@ -142,9 +143,9 @@
       const setCustom = (v, from) => {
         const n = Number(v);
         if (!Number.isFinite(n)) return;
-        state.customH = Math.min(Math.max(n, k.customMinLetterHeightMm), k.customMaxLetterHeightMm);
-        if (from !== 'range') $('#custom-range').value = state.customH;
-        if (from !== 'number') $('#custom-h').value = state.customH;
+        state.customLength = Math.min(Math.max(n, k.customMinLengthMm), k.customMaxLengthMm);
+        if (from !== 'range') $('#custom-range').value = state.customLength;
+        if (from !== 'number') $('#custom-h').value = state.customLength;
         schedule();
       };
       $('#custom-range').addEventListener('input', (e) => setCustom(e.target.value, 'range'));
@@ -267,6 +268,7 @@
           $('#text-msg').textContent = '';
         }
         valid = Boolean(typed.trim()) && !missing.length;
+        const tooSmallMsg = (lh) => `Too long for the ${chosenSize().short} size: the letters would be ${lh.toFixed(1)} mm tall. Choose a bigger size or use fewer letters.`;
 
         const g = printable ? keychainGeometries({ font, text: printable, shape: state.shape, dims: dims(), ClipperLib: window.ClipperLib }) : null;
         if (g) {
@@ -283,8 +285,13 @@
           size = g.size;
           const stat = (key, v) => `<div class="stat"><div class="k">${key}</div><div class="v">${v}</div></div>`;
           $('#stats').innerHTML = stat('Size', `${g.size[0].toFixed(0)} × ${g.size[1].toFixed(0)} mm`)
-            + stat('Thickness', `${g.size[2].toFixed(1)} mm`)
-            + stat('Font', esc(info.fonts.find((f) => f.id === state.font).name));
+            + stat('Letters', `${g.letterHeightMm.toFixed(1)} mm tall`)
+            + stat('Thickness', `${g.size[2].toFixed(1)} mm`);
+          // Letters shrink to fit the size; too small won't print well.
+          if (valid && g.letterHeightMm < k.minLetterHeightMm - 0.05) {
+            valid = false;
+            $('#text-msg').innerHTML = `<span style="color:var(--danger, #c0392b)">${esc(tooSmallMsg(g.letterHeightMm))}</span>`;
+          }
         }
         firstBuild = false;
         lastFont = state.font;
@@ -341,7 +348,7 @@
         const twoColor = state.textColor !== state.baseColor ? Math.max(0, k.twoColorFee) : 0;
         const z = chosenSize();
         const sizeCost = state.size === 'custom'
-          ? Math.max(0, z.letterHeightMm - k.customIncludedLetterHeightMm) * Math.max(0, k.customPricePerExtraMm)
+          ? Math.max(0, z.maxLengthMm - k.customIncludedLengthMm) * Math.max(0, k.customPricePerExtraMm)
           : Math.max(0, info.sizes.find((x) => x.id === state.size)?.extraPrice || 0);
         return { base: Math.max(0, k.basePrice), extra, twoColor, letters, sizeCost, sizeName: z.name };
       }
@@ -366,7 +373,7 @@
         addToCart({
           type: 'keychain', text, font: state.font, shape: state.shape,
           baseColor: state.baseColor, textColor: state.textColor,
-          size: state.size, letterHeightMm: chosenSize().letterHeightMm,
+          size: state.size, lengthMm: chosenSize().maxLengthMm,
           quantity: Math.max(1, Math.floor(Number($('#qty').value) || 1)),
         });
         toast(`Added "${text}" keychain to your cart`);

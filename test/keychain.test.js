@@ -7,33 +7,38 @@ const { analyze } = require('../lib/mesh');
 const { DEFAULT_SETTINGS } = require('../lib/defaults');
 
 const k = { ...DEFAULT_SETTINGS.keychains, blockedWords: 'badword' };
+const clean = (raw) => keychain.cleanDesign(k, raw);
+const sizeOf = async (design, settings = k) => analyze(await keychain.makeStl(settings, design), 'stl', 'mm').sizeMm;
 
-test('cleans a design and falls back to allowed options', () => {
-  const d = keychain.cleanDesign(k, { text: '  Daniel   R ', font: 'nope', shape: 'nope', baseColor: 'Plaid', textColor: 'Red' });
+test('cleans a design and falls back to allowed options', async () => {
+  const d = await clean({ text: '  Daniel   R ', font: 'nope', shape: 'nope', baseColor: 'Plaid', textColor: 'Red' });
   assert.strictEqual(d.text, 'Daniel R');
   assert.strictEqual(d.font, 'fredoka');
   assert.strictEqual(d.shape, 'outline');
   assert.strictEqual(d.baseColor, 'Black');
   assert.strictEqual(d.textColor, 'Red');
+  assert.strictEqual(d.size, 'medium');
 });
 
-test('rejects empty, too long, unprintable and blocked text', () => {
+test('rejects empty, too long, unprintable and blocked text', async () => {
   for (const text of ['', '   ', 'x'.repeat(k.maxCharacters + 1), 'Ж', 'my BadWord']) {
-    assert.throws(() => keychain.cleanDesign(k, { text }), keychain.DesignError, text);
+    await assert.rejects(clean({ text }), keychain.DesignError, text);
   }
 });
 
-test('prices letters over the included count and the two-color fee', () => {
-  const one = keychain.cleanDesign(k, { text: 'Mia', baseColor: 'Black', textColor: 'Black' });
+test('prices letters over the included count, size and the two-color fee', async () => {
+  const one = await clean({ text: 'Mia', baseColor: 'Black', textColor: 'Black' });
   assert.strictEqual(keychain.unitPrice(k, one), k.basePrice);
-  const long = keychain.cleanDesign(k, { text: 'Alexandra Jo', baseColor: 'Black', textColor: 'White' });
-  // 11 letters (space not counted), 5 over the 6 included
-  assert.ok(Math.abs(keychain.unitPrice(k, long) - (k.basePrice + 5 * k.pricePerExtraCharacter + k.twoColorFee)) < 1e-9);
+  const long = await clean({ text: 'Alexandra Jo', baseColor: 'Black', textColor: 'White', size: 'large' });
+  // 11 letters (space not counted), 5 over the 6 included, plus Large
+  assert.ok(Math.abs(keychain.unitPrice(k, long) - (k.basePrice + 5 * k.pricePerExtraCharacter + k.twoColorFee + 2)) < 1e-9);
+  const custom = await clean({ text: 'Mia', baseColor: 'Black', textColor: 'Black', size: 'custom', lengthMm: 80 });
+  assert.ok(Math.abs(keychain.unitPrice(k, custom) - (k.basePrice + 20 * k.customPricePerExtraMm)) < 1e-9);
 });
 
 test('makes print files that read back as solid parts', async () => {
   for (const shape of ['outline', 'tag', 'pill']) {
-    const d = keychain.cleanDesign(k, { text: 'Hello World', shape, font: 'pacifico' });
+    const d = await clean({ text: 'Hello World', shape, font: 'pacifico' });
     const mf = analyze(await keychain.make3mf(k, d), '3mf', 'mm');
     const stl = analyze(await keychain.makeStl(k, d), 'stl', 'mm');
     assert.ok(mf.volumeMm3 > 500, `${shape} volume ${mf.volumeMm3}`);
@@ -43,37 +48,61 @@ test('makes print files that read back as solid parts', async () => {
     const base = analyze(await keychain.makeStl(k, d, 'base'), 'stl', 'mm').volumeMm3;
     const letters = analyze(await keychain.makeStl(k, d, 'letters'), 'stl', 'mm').volumeMm3;
     assert.ok(Math.abs(base + letters - stl.volumeMm3) / stl.volumeMm3 < 0.001, `${shape} parts ${base} + ${letters} vs ${stl.volumeMm3}`);
-    const [x, y, z] = mf.sizeMm;
-    assert.ok(x <= d.maxTextWidthMm + 40 && y < 30, `${shape} size ${mf.sizeMm}`);
-    assert.ok(Math.abs(z - (k.baseThicknessMm + k.textRaiseMm)) < 0.01, `${shape} height ${z}`);
+    assert.ok(Math.abs(mf.sizeMm[2] - (k.baseThicknessMm + k.textRaiseMm)) < 0.01, `${shape} height ${mf.sizeMm[2]}`);
   }
 });
 
-test('sizes: presets, custom heights and their prices', async () => {
-  const pick = (raw) => keychain.cleanDesign(k, { text: 'Sam', baseColor: 'Black', textColor: 'Black', ...raw });
-  const medium = pick({});
-  assert.strictEqual(medium.size, 'medium');
-  const large = pick({ size: 'large' });
-  assert.strictEqual(large.letterHeightMm, 14);
-  assert.strictEqual(keychain.unitPrice(k, large), k.basePrice + 2);
-  assert.strictEqual(pick({ size: 'nope' }).size, 'medium');
+test('tags and pills are exactly the chosen size, whatever the text', async () => {
+  for (const shape of ['tag', 'pill']) {
+    for (const size of k.sizes) {
+      for (const text of ['Jo', 'Mia', 'Daniel']) {
+        const [x, y] = await sizeOf(await clean({ text, shape, size: size.id }));
+        assert.ok(Math.abs(x - size.lengthMm) < 0.1 && Math.abs(y - size.heightMm) < 0.1, `${shape} ${size.id} "${text}": ${x} x ${y}`);
+      }
+    }
+  }
+});
 
-  const custom = pick({ size: 'custom', letterHeightMm: 20.2 });
-  assert.strictEqual(custom.letterHeightMm, 20);
-  assert.strictEqual(custom.maxTextWidthMm, 160); // same proportion as medium (80 / 10)
-  assert.ok(Math.abs(keychain.unitPrice(k, custom) - (k.basePrice + 10 * k.customPricePerExtraMm)) < 1e-9);
-  assert.throws(() => pick({ size: 'custom', letterHeightMm: 99 }), keychain.DesignError);
-  assert.throws(() => pick({ size: 'custom', letterHeightMm: 'big' }), keychain.DesignError);
+test('outlines fit inside the chosen size, and letters scale with it', async () => {
+  for (const font of ['fredoka', 'pacifico', 'bebas-neue', 'lobster', 'righteous']) {
+    for (const size of k.sizes) {
+      const d = await clean({ text: 'Daniel', font, size: size.id });
+      const [x, y] = await sizeOf(d);
+      assert.ok(x <= size.lengthMm + 0.3 && y <= size.heightMm + 0.3, `${font} ${size.id}: ${x} x ${y}`);
+      // and it fills the size in at least one direction
+      assert.ok(x >= size.lengthMm - 1 || y >= size.heightMm - 1, `${font} ${size.id} too small: ${x} x ${y}`);
+    }
+  }
+  const small = await clean({ text: 'Daniel', size: 'small' });
+  const large = await clean({ text: 'Daniel', size: 'large' });
+  assert.ok(large.letterHeightMm > small.letterHeightMm * 1.4, `${small.letterHeightMm} vs ${large.letterHeightMm}`);
+});
+
+test('custom sizes keep the default proportions and stay in range', async () => {
+  const d = await clean({ text: 'Sam', size: 'custom', lengthMm: 90.4, shape: 'tag' });
+  assert.strictEqual(d.lengthMm, 90);
+  assert.strictEqual(d.heightMm, 30); // 60 x 20 proportions
+  const [x, y] = await sizeOf(d);
+  assert.ok(Math.abs(x - 90) < 0.1 && Math.abs(y - 30) < 0.1, `${x} x ${y}`);
+  await assert.rejects(clean({ text: 'Sam', size: 'custom', lengthMm: 999 }), keychain.DesignError);
+  await assert.rejects(clean({ text: 'Sam', size: 'custom', lengthMm: 'big' }), keychain.DesignError);
   // With custom sizes turned off, a custom request gets the default size.
-  assert.strictEqual(keychain.cleanDesign({ ...k, allowCustomSize: false }, { text: 'Sam', size: 'custom', letterHeightMm: 12 }).size, 'medium');
+  assert.strictEqual((await keychain.cleanDesign({ ...k, allowCustomSize: false }, { text: 'Sam', size: 'custom', lengthMm: 80 })).size, 'medium');
+});
 
-  // Bigger letters give a bigger keychain.
-  const sizeOf = async (d) => analyze(await keychain.makeStl(k, d), 'stl', 'mm').sizeMm;
-  const [sy, ly] = [(await sizeOf(pick({ size: 'small' })))[1], (await sizeOf(large))[1]];
-  assert.ok(ly > sy * 1.3, `small ${sy} vs large ${ly}`);
+test('refuses text whose letters would be too small for the size', async () => {
+  await assert.rejects(clean({ text: 'Bartholomew Jo', size: 'small', shape: 'tag' }), /too long for the Small size/);
+  const ok = await clean({ text: 'Bartholomew Jo', size: 'large', shape: 'tag' });
+  assert.ok(ok.letterHeightMm >= k.minLetterHeightMm);
+});
 
-  // Sizes saved with an order win over later settings changes.
-  const saved = { ...large, dims: keychain.dimsFrom(k, large) };
-  const changed = { ...k, sizes: k.sizes.map((z) => (z.id === 'large' ? { ...z, letterHeightMm: 30 } : z)) };
-  assert.deepStrictEqual(await sizeOf(saved), (await analyze(await keychain.makeStl(changed, saved), 'stl', 'mm')).sizeMm);
+test('orders keep the sizes they were placed with', async () => {
+  const d = await clean({ text: 'Sam', size: 'large', shape: 'pill' });
+  const saved = { ...d, dims: keychain.dimsFrom(k, d) };
+  const changed = { ...k, sizes: k.sizes.map((z) => (z.id === 'large' ? { ...z, lengthMm: 120 } : z)) };
+  assert.deepStrictEqual(await sizeOf(saved, changed), await sizeOf(saved));
+  // Orders from before sizes were overall sizes still rebuild.
+  const old = { ...d, dims: { letterHeightMm: 10, maxTextWidthMm: 80, baseThicknessMm: 3, textRaiseMm: 1.5, borderMm: 2.5, holeDiameterMm: 4.5, ringWallMm: 2.5 } };
+  const [x, y] = await sizeOf(old);
+  assert.ok(x > 20 && y > 10, `${x} x ${y}`);
 });

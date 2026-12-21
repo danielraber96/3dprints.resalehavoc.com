@@ -72,13 +72,20 @@ This stops people from simply downloading your files. It can't stop a determined
 
 The **Keychains** page (`/keychain`) lets customers type a name or word and see
 the keychain in 3D as they type. They pick a font, a shape (Outline, Tag or Pill)
-and colors for the base and the raised letters, plus a size: one of your preset
-sizes (Small, Medium, Large to start), or their own letter height if custom sizes
-are allowed. Everything is set under
+and colors for the base and the raised letters, plus a size. Sizes are overall
+keychain sizes, ring included: Small 45 × 15 mm, Medium 60 × 20 mm and Large
+75 × 25 mm to start, the common range for keychains. The letters scale to fit the
+size, so short names get big letters. Tag and Pill keychains are always exactly
+the chosen size; Outline keychains follow the letters and fit inside it. Text that
+would make letters smaller than the minimum letter height (5 mm) is refused with
+a message suggesting a bigger size. Customers can also set their own length if
+custom sizes are allowed; the height keeps the default size's proportions.
+
+Keychains appear in the site menu under Shop, and as the first card in the shop. Everything is set under
 **Settings → Keychains**: price, letters included, the two-color fee, colors,
-fonts, shapes, the size presets (letter height, max width, extra price, which is
-the default), custom size limits and price per extra mm, thickness and border,
-max characters and blocked words.
+fonts, shapes, the sizes (length, height, extra price, which is the default),
+minimum letter height, custom length limits and price per extra mm, thickness and
+border, max characters and blocked words.
 
 Each keychain in an order has **Download 3MF** (base and letters as two parts,
 so you can give each part its own filament in the slicer) and separate **Base STL**

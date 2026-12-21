@@ -166,10 +166,24 @@ function applyPageExtras(s) {
 
 function header(s, active) {
   const a = s.announcement;
-  const links = [];
-  if (s.store.enabled) links.push(['/#shop', s.store.title, 'shop']);
-  if (s.quoting.enabled) links.push(['/quote', s.quoting.title, 'quote']);
-  if (s.keychains?.enabled) links.push(['/keychain', s.keychains.title, 'keychain']);
+  const link = (href, label, key) => `<a href="${href}" class="${key === active ? 'active' : ''}">${esc(label)}</a>`;
+  const keychains = s.keychains?.enabled;
+  const items = [];
+  // Keychains sit in a menu under the shop, next to the ready-made products.
+  if (s.store.enabled && keychains) {
+    items.push(`<div class="nav-group" id="nav-products">
+      <button type="button" class="nav-group-btn ${['shop', 'keychain'].includes(active) ? 'active' : ''}" aria-expanded="false" aria-haspopup="true" aria-controls="nav-products-menu">${esc(s.store.title)} <span class="caret" aria-hidden="true">▾</span></button>
+      <div class="nav-menu" id="nav-products-menu">
+        <a href="/#shop" class="${active === 'shop' ? 'active' : ''}"><span aria-hidden="true">🖨️</span> ${esc(s.home.shopTitle || 'Ready-made prints')}</a>
+        <a href="/keychain" class="${active === 'keychain' ? 'active' : ''}"><span aria-hidden="true">🔑</span> ${esc(s.keychains.title)}</a>
+      </div>
+    </div>`);
+  } else if (s.store.enabled) {
+    items.push(link('/#shop', s.store.title, 'shop'));
+  } else if (keychains) {
+    items.push(link('/keychain', s.keychains.title, 'keychain'));
+  }
+  if (s.quoting.enabled) items.push(link('/quote', s.quoting.title, 'quote'));
   const logo = safeUrl(s.appearance.logoUrl);
   const initial = esc((s.general.siteName || '?').trim().charAt(0).toUpperCase());
   return `
@@ -178,7 +192,7 @@ function header(s, active) {
       <a class="brand" href="/">${logo ? `<img src="${esc(logo)}" alt="">` : `<span class="mark" aria-hidden="true">${initial}</span>`}<span>${esc(s.general.siteName)}</span></a>
       <button class="nav-toggle" id="nav-toggle" aria-expanded="false" aria-controls="site-nav">Menu</button>
       <nav class="site-nav" id="site-nav">
-        ${links.map(([href, label, key]) => `<a href="${href}" class="${key === active ? 'active' : ''}">${esc(label)}</a>`).join('')}
+        ${items.join('')}
         <a href="/cart" class="cart-link ${active === 'cart' ? 'active' : ''}">🛒 Cart <span id="cart-count" class="cart-count hidden">0</span></a>
       </nav>
     </div></header>`;
@@ -236,6 +250,16 @@ export async function initPage(active) {
     const open = $('#site-nav').classList.toggle('open');
     toggle.setAttribute('aria-expanded', String(open));
   });
+  const group = $('#nav-products');
+  if (group) {
+    const btn = group.querySelector('.nav-group-btn');
+    const setOpen = (open) => { group.classList.toggle('open', open); btn.setAttribute('aria-expanded', String(open)); };
+    btn.addEventListener('click', () => setOpen(!group.classList.contains('open')));
+    document.addEventListener('click', (e) => { if (!group.contains(e.target)) setOpen(false); });
+    group.addEventListener('keydown', (e) => { if (e.key === 'Escape') { setOpen(false); btn.focus(); } });
+    group.addEventListener('focusout', (e) => { if (!group.contains(e.relatedTarget)) setOpen(false); });
+    group.querySelectorAll('a').forEach((a) => a.addEventListener('click', () => setOpen(false)));
+  }
   const title = document.title;
   document.title = title ? `${title} · ${s.general.siteName}` : s.general.siteName;
   if (s.general.maintenanceMode) {

@@ -183,7 +183,8 @@ async function renderOrders() {
         <div class="wrap-x"><table class="list"><thead><tr><th>Item</th><th>Details</th><th>Qty</th><th>Line total</th><th></th></tr></thead><tbody>
           ${o.items.map((i, n) => i.type === 'keychain' ? `
             <tr><td><strong>Keychain: "${esc(i.text)}"</strong><div class="muted" style="font-size:.85rem">Custom keychain</div></td>
-              <td style="font-size:.88rem">${esc([i.sizeName, i.fontName, i.shapeName, `${i.baseColor} base`, `${i.textColor} letters`].filter(Boolean).join(' · '))}${i.dims ? `<div class="muted">${esc(String(i.dims.letterHeightMm))} mm letters, up to ${esc(String(i.dims.maxTextWidthMm))} mm wide</div>` : ''}
+              <td style="font-size:.88rem">${esc([i.sizeName, i.fontName, i.shapeName, `${i.baseColor} base`, `${i.textColor} letters`].filter(Boolean).join(' · '))}${i.dims?.maxLengthMm ? `<div class="muted">Fits ${esc(String(i.dims.maxLengthMm))} × ${esc(String(i.dims.maxHeightMm))} mm${i.letterHeightMm ? `, letters ${esc(String(i.letterHeightMm))} mm tall` : ''}</div>`
+                  : i.dims ? `<div class="muted">${esc(String(i.dims.letterHeightMm))} mm letters, up to ${esc(String(i.dims.maxTextWidthMm))} mm wide</div>` : ''}
                 <div class="muted">${fmtMoney(i.unitPrice)} each</div></td>
               <td>${i.quantity}</td><td>${fmtMoney(i.lineTotal)}</td>
               <td style="white-space:nowrap"><a class="btn secondary small" href="/api/admin/orders/${encodeURIComponent(o.id)}/keychain/${n}?format=3mf" title="Base and letters as two parts, so each can get its own filament">Download 3MF</a>
