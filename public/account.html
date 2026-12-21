@@ -13,7 +13,7 @@
     <div id="view"><p class="muted">Loading…</p></div>
   </main>
   <script type="module">
-    import { initPage, api, esc, money, addressFieldsHtml, wireAddress, $ } from '/js/common.js';
+    import { initPage, api, esc, money, addressFieldsHtml, wireAddress, getCart, setCart, toast, $ } from '/js/common.js';
 
     const s = await initPage('account');
     const params = new URLSearchParams(location.search);
@@ -119,10 +119,11 @@
           <section class="card" style="grid-column:1/-1">
             <h2 style="font-size:1.3rem">Your orders</h2>
             ${r.orders.length ? `<div class="order-list">${r.orders.map((o) => `
-              <a class="order-row" href="${esc(o.url)}">
-                <span><strong>${esc(o.number)}</strong> <span class="status-pill">${esc(o.status)}</span></span><strong>${money(o.total, s)}</strong>
-                <span class="muted">${fmtDate(o.createdAt)} · ${esc(o.summary)}${pay[o.payment] || ''}</span><span class="muted">View →</span>
-              </a>`).join('')}</div>`
+              <div class="order-row">
+                <a class="order-link" href="${esc(o.url)}"><strong>${esc(o.number)}</strong> <span class="status-pill">${esc(o.status)}</span></a><strong>${money(o.total, s)}</strong>
+                <span class="muted">${fmtDate(o.createdAt)} · ${esc(o.summary)}${pay[o.payment] || ''}</span>
+                <span class="order-actions"><button class="btn secondary small" data-again="${esc(o.number)}">Buy again</button> <a class="btn secondary small" href="${esc(o.url)}">View</a></span>
+              </div>`).join('')}</div>`
               : `<p class="muted">No orders yet. ${s.store.enabled ? '<a href="/">Browse the shop</a>' : ''}</p>`}
           </section>
           <form class="card" id="f-details">
@@ -157,6 +158,16 @@
       $('#d-addr').innerHTML = addressFieldsHtml('Shipping address');
       const addr = wireAddress();
       addr.set(c.shipTo);
+      view.querySelectorAll('[data-again]').forEach((b) => b.addEventListener('click', async () => {
+        b.disabled = true;
+        try {
+          const r = await api(`/api/account/orders/${encodeURIComponent(b.dataset.again)}/again`);
+          if (r.items.length) setCart([...getCart(), ...r.items]);
+          if (r.skipped.length) alert(`${r.items.length ? 'Added to your cart, except:' : 'Nothing could be added:'}\n\n${r.skipped.join('\n')}`);
+          if (r.items.length) location.href = '/cart';
+        } catch (err) { alert(err.message); }
+        b.disabled = false;
+      }));
       $('#logout').addEventListener('click', async () => { await api('/api/account/logout', { method: 'POST' }); notice(''); load(); });
       $('#resend')?.addEventListener('click', async (e) => {
         try { await api('/api/account/confirm/resend', { method: 'POST' }); e.target.replaceWith('Sent! Check your inbox.'); } catch (err) { alert(err.message); }

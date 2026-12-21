@@ -114,3 +114,9 @@ table.list tr:last-child td { border-bottom: 0; }
 /* inbox */
 .inbox-item { border: 1px solid var(--border); border-radius: var(--r-sm); padding: 14px 16px; margin-bottom: 12px; }
 .inbox-head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+
+/* Orders: picking several */
+.bulk-bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 10px 14px; margin-bottom: 12px; border-radius: 12px; background: var(--accent-soft, #e6f3f1); position: sticky; top: 0; z-index: 2; }
+.bulk-bar select { width: auto; }
+tr.picked td { background: color-mix(in srgb, var(--primary, #e0562b) 7%, transparent); }
+td.pick { cursor: default; }

@@ -53,8 +53,16 @@ The code side is done. These steps need your accounts, your DNS or your phone, s
 
 ## 7. Backups off the Mac
 
-- [ ] The shop makes a daily copy of its data in `data/backups/` on the Mac, which won't help if the Mac dies. Turn on **Time Machine** (System Settings → General → Time Machine) with an external drive, or put a copy of the `data/` folder on iCloud Drive / another computer every so often.
-- [ ] Every few weeks: Admin → Settings → **Download backup** and keep the file somewhere else.
+- [ ] Turn on iCloud Drive on the Mac (System Settings → your name → iCloud → iCloud Drive) while logged in as the user that runs the shop. The shop then copies its daily backup and product photos to iCloud Drive → "3D Shop backups" by itself. Check the Dashboard: under Backups it should say ✅ Copied to iCloud Drive.
+- [ ] Optional, extra safety: plug in an external drive, make a folder on it (e.g. Backup → Shop), and put its path in Settings → Backups → Extra folder (e.g. `/Volumes/Backup/Shop`). Time Machine on that drive is good too.
+- [ ] Backups include your settings, also the Stripe and email keys: keep your Apple account protected with two-factor authentication.
+
+## Keep the Mac running
+
+- [ ] System Settings → Energy (or Battery → Options): turn on **Prevent automatic sleeping when the display is off** and **Start up automatically after a power failure**. Turn off "Put hard disks to sleep" if you see it.
+- [ ] System Settings → Users & Groups: turn on automatic login for the user that runs the shop, so it starts again after a restart (the shop and the tunnel start when that user logs in).
+- [ ] Optional: a small UPS battery for the Mac and the router.
+- [ ] Free uptime alert: make an account at uptimerobot.com, add an HTTP(s) monitor for `https://3dshop.resalehavoc.com`, every 5 minutes, alerting your email (or phone app). You'll hear about it if the Mac or the internet goes down.
 
 ## 8. After the first update
 

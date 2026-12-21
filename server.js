@@ -26,6 +26,7 @@ const documents = require('./lib/documents');
 const giftcards = require('./lib/giftcards');
 const assets = require('./lib/assets');
 const address = require('./lib/address');
+const tracking = require('./lib/tracking');
 const customers = require('./lib/customers');
 const QRCode = require('qrcode');
 
@@ -641,6 +642,32 @@ app.post('/api/account/from-order', wrap(async (req, res) => {
   store.save();
   res.json(accountView(req, c));
 }));
+
+// "Buy again": a past order's items as cart items. Prices are worked out
+// again in the cart, at today's prices.
+app.get('/api/account/orders/:number/again', (req, res) => {
+  const c = requireCustomer(req);
+  const d = store.get();
+  const s = settings();
+  const o = d.orders.find((x) => x.customerId === c.id && x.number === req.params.number);
+  if (!o) throw new HttpError(404, 'Order not found.');
+  const items = [];
+  const skipped = [];
+  for (const i of o.items) {
+    if (i.type === 'product') {
+      const p = d.products.find((x) => x.id === i.productId && x.active);
+      if (p && s.store.enabled) items.push({ type: 'product', productId: i.productId, color: i.color, quantity: i.quantity });
+      else skipped.push(i.name || 'A product');
+    } else if (i.type === 'keychain') {
+      if (s.keychains.enabled) items.push({ type: 'keychain', text: i.text, font: i.font, shape: i.shape, baseColor: i.baseColor, textColor: i.textColor, size: i.size, lengthMm: i.lengthMm, quantity: i.quantity });
+      else skipped.push(`Keychain "${i.text}"`);
+    } else if (i.type === 'custom') {
+      if (d.uploads[i.uploadId] && s.quoting.enabled) items.push({ type: 'custom', uploadId: i.uploadId, fileName: i.fileName, quantity: i.quantity, options: { ...i.options } });
+      else skipped.push(`${i.fileName} (the file is no longer kept; upload it again on the quote page)`);
+    }
+  }
+  res.json({ items, skipped });
+});
 
 app.delete('/api/account', wrap(async (req, res) => {
   const c = requireCustomer(req);
@@ -1640,6 +1667,14 @@ app.put('/api/admin/orders/:id', (req, res) => {
   res.json({ ...adminOrder(req, o), emailed });
 });
 
+// Pirate Ship shipments spreadsheet: which orders the tracking numbers belong to.
+app.post('/api/admin/tracking-import/preview', (req, res) => {
+  const s = settings();
+  const r = tracking.preview(store.get().orders, s.orders.carriers || [], String(req.body.csv || '').slice(0, 2000000));
+  if (r.error) throw new HttpError(400, r.error);
+  res.json({ ...r, shippedStatus: s.orders.statuses.includes('Shipped') ? 'Shipped' : '' });
+});
+
 // ---------- customer accounts (admin) ----------
 
 app.get('/api/admin/customers', (req, res) => {
@@ -1934,7 +1969,12 @@ app.get('/api/admin/orders.csv', (req, res) => {
 });
 
 app.get('/api/admin/backups', (req, res) => res.json(backups.list()));
-app.post('/api/admin/backups', (req, res) => res.json(backups.make(true)));
+app.post('/api/admin/backups', (req, res) => {
+  const made = backups.make(true);
+  backups.copyOut(settings().backups);
+  res.json(made);
+});
+app.get('/api/admin/backup-copies', (req, res) => res.json(backups.copyStatus(settings().backups)));
 app.get('/api/admin/backups/:file', (req, res) => {
   const file = backups.pathOf(req.params.file);
   if (!file) return res.status(404).json({ error: 'Backup not found.' });
@@ -2068,6 +2108,31 @@ function cleanOldUploads() {
       fs.rm(path.join(store.UPLOAD_DIR, `${u.id}.${u.ext}`), { force: true }, () => {});
       delete d.uploads[u.id];
       changed = true;
+    }
+  }
+  // Files of finished orders and closed requests, after the set number of days.
+  const keepDays = Number(q.deleteOrderFilesAfterDays);
+  if (keepDays > 0) {
+    const s = settings();
+    const finished = new Set(['Shipped', 'Completed', s.orders.cancelledStatus]);
+    const old = (iso) => iso && now - Date.parse(iso) > keepDays * 86400000;
+    for (const u of Object.values(d.uploads)) {
+      let expired = false;
+      if (u.orderId) {
+        const o = d.orders.find((x) => x.id === u.orderId);
+        // When the order reached its current status, from its history.
+        expired = o ? finished.has(o.status) && old(o.history?.[o.history.length - 1]?.at || o.createdAt) : old(u.keptAt || u.createdAt);
+      } else if (u.requestId) {
+        const r = d.quoteRequests.find((x) => x.id === u.requestId);
+        expired = r ? r.status !== 'open' && old(r.createdAt) : old(u.createdAt);
+      } else continue;
+      if (expired) {
+        fs.rm(path.join(store.UPLOAD_DIR, `${u.id}.${u.ext}`), { force: true }, () => {});
+        delete d.uploads[u.id];
+        // "Buy again" can put one file in several orders.
+        for (const o of d.orders) for (const i of o.items) if (i.type === 'custom' && i.uploadId === u.id) i.fileDeleted = true;
+        changed = true;
+      }
     }
   }
   if (changed) store.save();

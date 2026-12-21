@@ -180,6 +180,14 @@ Checkout asks for the address in parts (street, apartment, city, state, ZIP, cou
 - Older orders, from before the address was split up, are split automatically where they end in "City, ST 12345"; any that can't be are flagged when you export, and Pirate Ship asks you to fix them.
 - After buying labels, type the tracking numbers into the orders (or use Pirate Ship's own tracking emails).
 
+## Running the shop day to day
+
+- **Several orders at once**: tick orders in Admin → Orders (or the box at the top for all shown) and change their status together, with or without the status email.
+- **Tracking from Pirate Ship**: after buying labels, export your shipments from Pirate Ship as a spreadsheet and use **📥 Import tracking** in Admin → Orders. Rows are matched to orders by the order number (on the label as Rubber Stamp 1) or by name and ZIP; you check the list, then save. Orders are marked Shipped and customers get the email with the tracking link.
+- **Buy again**: customers with an account can put a past order back in their cart from the account page (at today's prices). Custom prints work while their file is still kept.
+- **Old model files**: customers' files are deleted 90 days after their order is Shipped, Completed or Cancelled (Settings → Quoting → Delete order files after days; 0 keeps them).
+- **Backups off the Mac**: the daily backup and the product photos are also copied to iCloud Drive (folder "3D Shop backups") when iCloud Drive is on, and optionally to another folder such as an external drive (Settings → Backups). The Dashboard shows whether the last copy worked.
+
 ## Security
 
 - **Two-step login**: Admin → Account & users → Two-step login. Scan the QR code with an authenticator app, then save the 8 recovery codes it shows. After that, logging in needs your password and a 6-digit code. Another admin can turn it off for someone who lost their phone; on the Mac, `npm run create-admin` resetting a password also turns it off.

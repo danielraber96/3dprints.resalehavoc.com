@@ -182,30 +182,129 @@ async function renderOrders() {
       <select id="o-status" style="max-width:200px"><option value="">All statuses</option>${statuses.map((s) => `<option>${esc(s)}</option>`).join('')}</select>
       <a class="btn secondary small" href="/api/admin/orders.csv">Export CSV</a>
       <button class="btn small" id="o-pirate" title="Paid orders that still have to ship and weren't exported yet, as a spreadsheet for Pirate Ship">📦 Pirate Ship export</button>
+      <label class="btn secondary small upload-btn" title="Upload the shipments spreadsheet from Pirate Ship to fill in tracking numbers">📥 Import tracking<input type="file" accept=".csv,text/csv" hidden id="o-track-file"></label>
     </div>
-    <div class="wrap-x"><table class="list"><thead><tr><th>Order</th><th>Date</th><th>Customer</th><th>Items</th><th>Total</th><th>Status</th></tr></thead><tbody id="o-rows"></tbody></table></div>
+    <div id="o-import"></div>
+    <div class="bulk-bar hidden" id="o-bulk">
+      <strong id="o-bulk-n"></strong>
+      <select id="o-bulk-status" aria-label="New status">${statuses.map((s) => `<option>${esc(s)}</option>`).join('')}</select>
+      <label class="check" style="margin:0"><input type="checkbox" id="o-bulk-email" ${emailsOn ? 'checked' : 'disabled'}> Email customers${emailsOn ? '' : ' (email is off)'}</label>
+      <button class="btn small" id="o-bulk-go">Change status</button>
+      <button class="btn secondary small" id="o-bulk-clear">Clear</button>
+      <span id="o-bulk-msg" class="muted"></span>
+    </div>
+    <div class="wrap-x"><table class="list"><thead><tr><th style="width:34px"><input type="checkbox" id="o-all" aria-label="Select all shown"></th><th>Order</th><th>Date</th><th>Customer</th><th>Items</th><th>Total</th><th>Status</th></tr></thead><tbody id="o-rows"></tbody></table></div>
     <div id="o-detail"></div>`;
 
   const rows = () => {
     const q = $('#o-search').value.toLowerCase();
     const st = $('#o-status').value;
     const list = orders.filter((o) => (!st || o.status === st) && (!q || JSON.stringify([o.number, o.customer]).toLowerCase().includes(q)));
+    shown = list;
     $('#o-rows').innerHTML = list.length ? list.map((o) => `
-      <tr class="click" data-id="${o.id}">
+      <tr class="click ${picked.has(o.id) ? 'picked' : ''}" data-id="${o.id}">
+        <td class="pick"><input type="checkbox" data-pick="${o.id}" ${picked.has(o.id) ? 'checked' : ''} aria-label="Select ${esc(o.number)}"></td>
         <td><strong>${esc(o.number)}</strong></td>
         <td>${fmtDate(o.createdAt)}</td>
         <td>${esc(o.customer.name)}<div class="muted" style="font-size:.85rem">${esc(o.customer.email)}</div></td>
         <td>${o.items.reduce((a, i) => a + i.quantity, 0)}${o.items.some((i) => i.type === 'custom') ? ' <span class="badge">custom</span>' : ''}${o.items.some((i) => i.type === 'keychain') ? ' <span class="badge">keychain</span>' : ''}</td>
         <td>${fmtMoney(o.totals.total)}<div>${payBadge(o)}</div></td>
         <td><span class="status-pill">${esc(o.status)}</span></td>
-      </tr>`).join('') : '<tr><td colspan="6" class="muted">No orders yet.</td></tr>';
+      </tr>`).join('') : '<tr><td colspan="7" class="muted">No orders yet.</td></tr>';
+    $('#o-all').checked = list.length > 0 && list.every((o) => picked.has(o.id));
+    bulkBar();
   };
+  // Picking several orders to change their status at once.
+  const picked = new Set();
+  let shown = [];
+  function bulkBar() {
+    $('#o-bulk').classList.toggle('hidden', picked.size === 0);
+    $('#o-bulk-n').textContent = `${picked.size} selected`;
+  }
+  $('#o-all').addEventListener('change', (e) => {
+    for (const o of shown) { if (e.target.checked) picked.add(o.id); else picked.delete(o.id); }
+    rows();
+  });
+  $('#o-bulk-clear').addEventListener('click', () => { picked.clear(); rows(); });
+  $('#o-bulk-go').addEventListener('click', async () => {
+    const status = $('#o-bulk-status').value;
+    const list = orders.filter((o) => picked.has(o.id) && o.status !== status);
+    if (!list.length) { $('#o-bulk-msg').textContent = `They are all ${status} already.`; return; }
+    if (!confirm(`Change ${list.length} order${list.length === 1 ? '' : 's'} to "${status}"?${$('#o-bulk-email').checked ? ' Customers get the status email if it is on for this status.' : ''}`)) return;
+    $('#o-bulk-go').disabled = true;
+    let done = 0;
+    const failed = [];
+    for (const o of list) {
+      $('#o-bulk-msg').textContent = `Updating ${done + 1} of ${list.length}…`;
+      try {
+        Object.assign(o, await call(`/api/admin/orders/${encodeURIComponent(o.id)}`, { method: 'PUT', body: { status, notifyCustomer: $('#o-bulk-email').checked } }));
+        done += 1;
+      } catch (err) { failed.push(`${o.number}: ${err.message}`); }
+    }
+    $('#o-bulk-go').disabled = false;
+    picked.clear();
+    rows();
+    $('#o-detail').innerHTML = '';
+    if (failed.length) alert(`Updated ${done}. These failed:\n${failed.join('\n')}`);
+    else flash($('#o-import'), `Updated ${done} order${done === 1 ? '' : 's'} to "${status}".`);
+  });
+
+  // Tracking numbers from Pirate Ship's shipments spreadsheet.
+  $('#o-track-file').addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    const box = $('#o-import');
+    let r;
+    try {
+      r = await call('/api/admin/tracking-import/preview', { method: 'POST', body: { csv: await file.text() } });
+    } catch (err) { flash(box, err.message, 'error'); return; }
+    const todo = r.matches.filter((m) => !m.already);
+    box.innerHTML = `<div class="panel" style="margin-bottom:18px">
+      <h2 style="margin-top:0">Tracking numbers from ${esc(file.name)}</h2>
+      ${r.matches.length ? `<div class="wrap-x"><table class="list"><thead><tr><th></th><th>Order</th><th>Customer</th><th>Status</th><th>Tracking</th><th>Carrier</th></tr></thead><tbody>
+        ${r.matches.map((m, i) => `<tr><td><input type="checkbox" data-m="${i}" ${m.already ? 'disabled' : 'checked'}></td><td><strong>${esc(m.number)}</strong></td><td>${esc(m.name)}</td><td>${esc(m.status)}</td>
+          <td><code>${esc(m.tracking)}</code>${m.already ? ' <span class="muted">(already on the order)</span>' : m.replaces ? ` <span class="badge pay warn">replaces ${esc(m.replaces)}</span>` : ''}</td>
+          <td><select data-carrier="${i}">${[...new Set([m.carrier, ...carriers.map((c) => c.name)])].filter(Boolean).map((c) => `<option ${c === m.carrier ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></td></tr>`).join('')}
+      </tbody></table></div>` : '<p class="muted">No rows matched an order.</p>'}
+      ${r.unmatched.length ? `<details style="margin-top:10px"><summary>${r.unmatched.length} row${r.unmatched.length === 1 ? '' : 's'} didn't match an order</summary>${r.unmatched.map((u) => `<div class="muted" style="font-size:.9rem">${esc(u.tracking)} · ${esc(u.name)} ${esc(u.zip)} · ${esc(u.reason)}</div>`).join('')}</details>` : ''}
+      ${todo.length ? `<div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin-top:14px">
+        ${r.shippedStatus ? `<label class="check" style="margin:0"><input type="checkbox" id="ti-ship" checked> Mark them "${esc(r.shippedStatus)}"</label>` : ''}
+        <label class="check" style="margin:0"><input type="checkbox" id="ti-email" ${emailsOn ? 'checked' : 'disabled'}> Email customers their tracking link${emailsOn ? '' : ' (email is off)'}</label>
+        <button class="btn" id="ti-go">Save tracking numbers</button><button class="btn secondary" id="ti-cancel">Cancel</button></div><div id="ti-msg"></div>` : '<button class="btn secondary" id="ti-cancel" style="margin-top:12px">Close</button>'}
+    </div>`;
+    $('#ti-cancel').addEventListener('click', () => { box.innerHTML = ''; });
+    $('#ti-go')?.addEventListener('click', async () => {
+      const chosen = r.matches.map((m, i) => ({ ...m, carrier: box.querySelector(`[data-carrier="${i}"]`).value, on: box.querySelector(`[data-m="${i}"]`).checked })).filter((m) => m.on);
+      $('#ti-go').disabled = true;
+      const failed = [];
+      for (const m of chosen) {
+        const o = orders.find((x) => x.id === m.orderId);
+        const body = { tracking: { carrier: m.carrier, number: m.tracking }, notifyCustomer: $('#ti-email').checked };
+        // Orders already further along (e.g. Completed) keep their status.
+        if ($('#ti-ship')?.checked && o && !['Shipped', 'Completed', full.settings.orders.cancelledStatus].includes(o.status)) body.status = r.shippedStatus;
+        try { Object.assign(o, await call(`/api/admin/orders/${encodeURIComponent(m.orderId)}`, { method: 'PUT', body })); } catch (err) { failed.push(`${m.number}: ${err.message}`); }
+      }
+      rows();
+      flash(box, failed.length ? `Saved ${chosen.length - failed.length}. Failed:\n${failed.join('\n')}` : `Saved ${chosen.length} tracking number${chosen.length === 1 ? '' : 's'}.`, failed.length ? 'error' : 'ok');
+    });
+  });
   $('#o-pirate').addEventListener('click', () => pirateShip(''));
   $('#o-search').addEventListener('input', rows);
   $('#o-status').addEventListener('input', rows);
   rows();
 
   $('#o-rows').addEventListener('click', (e) => {
+    const pick = e.target.closest('td.pick');
+    if (pick) {
+      const box = pick.querySelector('input');
+      if (e.target !== box) box.checked = !box.checked;
+      if (box.checked) picked.add(box.dataset.pick); else picked.delete(box.dataset.pick);
+      box.closest('tr').classList.toggle('picked', box.checked);
+      $('#o-all').checked = shown.every((o) => picked.has(o.id));
+      bulkBar();
+      return;
+    }
     const tr = e.target.closest('tr[data-id]');
     if (tr) showOrder(orders.find((o) => o.id === tr.dataset.id));
   });
@@ -297,7 +396,7 @@ async function renderOrders() {
               <td style="font-size:.88rem">${esc([i.options.materialName, i.options.color, i.options.infillLabel, i.options.layerLabel, i.options.finishName, i.options.supports && 'supports', i.options.rush && 'RUSH'].filter(Boolean).join(' · '))}
                 <div class="muted">~${i.estimate.grams} g · ~${i.estimate.hours} h each · ${fmtMoney(i.breakdown.unitPrice)} each</div></td>
               <td>${i.quantity}</td><td>${fmtMoney(i.lineTotal)}</td>
-              <td><a class="btn secondary small" href="/api/admin/uploads/${encodeURIComponent(i.uploadId)}/download">Download file</a></td></tr>` : `
+              <td>${i.fileDeleted ? '<span class="muted" style="font-size:.85rem" title="Deleted automatically, as set in Settings › Quoting">File deleted</span>' : `<a class="btn secondary small" href="/api/admin/uploads/${encodeURIComponent(i.uploadId)}/download">Download file</a>`}</td></tr>` : `
             <tr><td><strong>${esc(i.name)}</strong><div class="muted" style="font-size:.85rem">Store item</div></td>
               <td>${esc(i.color)}</td><td>${i.quantity}</td><td>${fmtMoney(i.lineTotal)}</td><td></td></tr>`).join('')}
         </tbody></table></div>
@@ -384,7 +483,7 @@ async function renderDashboard() {
   const v = $('#view');
   let days = Number(sessionStorage.getItem('dash_days')) || 30;
   async function draw() {
-    const [st, backupList, full] = await Promise.all([call(`/api/admin/stats?days=${days}`), call('/api/admin/backups'), call('/api/admin/settings')]);
+    const [st, backupList, full, copies] = await Promise.all([call(`/api/admin/stats?days=${days}`), call('/api/admin/backups'), call('/api/admin/settings'), call('/api/admin/backup-copies')]);
     const fs = full.settings;
     const maxItem = Math.max(1, ...st.topItems.map((i) => i.revenue));
     const card = (k, val, extra = '') => `<div class="stat-card"><div class="k">${esc(k)}</div><div class="v">${val}${extra}</div></div>`;
@@ -412,6 +511,8 @@ async function renderDashboard() {
           <div class="kv">${fs.orders.statuses.filter((x) => st.statusCounts[x]).map((x) => `<div>${esc(x)}</div><div>${st.statusCounts[x]}</div>`).join('') || '<div class="muted">No orders yet.</div>'}</div>
           <h2 style="margin-top:22px">Backups</h2>
           <p class="help">${fs.backups.automaticBackups ? `A copy of all orders, products and settings is saved every day and kept for ${fs.backups.keepDays} days.` : 'Daily backups are off (Settings &gt; Backups).'} They are saved in the data/backups folder on this computer.</p>
+          ${copies.targets.length ? `<div style="margin:8px 0 12px;font-size:.92rem">${copies.last ? copies.last.results.map((r) => `<div>${r.ok ? `✅ Copied to <strong>${esc(r.folder)}</strong>, ${esc(fmtDate(copies.last.at))}` : `⚠️ Couldn't copy to <strong>${esc(r.folder)}</strong>: <span style="color:#c93a3a">${esc(r.error)}</span>`}</div>`).join('') : `<div class="muted">Copies go to ${copies.targets.map(esc).join(' and ')} with the next backup.</div>`}</div>`
+            : '<p class="notice error" style="font-size:.9rem">⚠️ Backups only exist on this Mac. Turn on "Copy to iCloud Drive" or set an extra folder in Settings › Backups.</p>'}
           <button class="btn secondary small" id="d-backup">Back up now</button> <span id="d-backup-msg" class="muted"></span>
           <div style="margin-top:10px;max-height:220px;overflow:auto">${backupList.length ? backupList.map((b) => `<div class="kv" style="grid-template-columns:1fr auto auto;font-size:.9rem;margin-bottom:4px"><div>${esc(fmtDate(b.createdAt))}</div><div>${fmtSize(b.size)}</div><div><a href="/api/admin/backups/${encodeURIComponent(b.name)}">Download</a></div></div>`).join('') : '<p class="muted">No backups yet.</p>'}</div>
         </section>
