@@ -16,6 +16,10 @@ const { DEFAULT_SETTINGS, ROW_TEMPLATES, HELP } = require('./lib/defaults');
 const mailer = require('./lib/mailer');
 const preview = require('./lib/preview');
 const keychain = require('./lib/keychain');
+const payments = require('./lib/payments');
+const { findDiscount } = require('./lib/discounts');
+const backups = require('./lib/backups');
+const seo = require('./lib/seo');
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -25,7 +29,9 @@ const settings = () => store.get().settings;
 
 const app = express();
 app.disable('x-powered-by');
-if (process.env.TRUST_PROXY) app.set('trust proxy', process.env.TRUST_PROXY);
+// Cloudflare Tunnel (or another proxy) runs on this computer and passes on
+// the visitor's address and https. Only trust it from this computer.
+app.set('trust proxy', process.env.TRUST_PROXY || 'loopback');
 
 app.use((req, res, next) => {
   res.set('X-Content-Type-Options', 'nosniff');
@@ -33,6 +39,8 @@ app.use((req, res, next) => {
   res.set('X-Frame-Options', 'SAMEORIGIN');
   next();
 });
+// Stripe signs the raw body, so this route must come before the JSON parser.
+app.post('/api/stripe/webhook', express.raw({ type: 'application/json', limit: '1mb' }), (req, res, next) => stripeWebhook(req, res).catch(next));
 app.use(express.json({ limit: '2mb' }));
 app.use(
   cookieSession({
@@ -43,6 +51,12 @@ app.use(
     secure: process.env.COOKIE_SECURE === '1',
   })
 );
+// Mark the login cookie secure whenever the visit is over https (through the
+// tunnel), while still allowing plain http on the home network.
+app.use((req, res, next) => {
+  if (req.secure) req.sessionOptions.secure = true;
+  next();
+});
 
 // ---------- helpers ----------
 
@@ -106,6 +120,17 @@ function publicSettings() {
   delete s.shipping.options;
   s.keychainOptions = keychain.publicInfo(s.keychains);
   delete s.keychains.blockedWords;
+  // Payment keys and discount codes stay private.
+  s.payments = {
+    card: payments.enabled(settings()),
+    allowPayLater: s.payments.allowPayLater,
+    payLaterLabel: s.payments.payLaterLabel,
+    payButtonText: s.payments.payButtonText,
+  };
+  s.hasDiscounts = s.discounts.some((d) => d.enabled);
+  delete s.discounts;
+  delete s.backups;
+  s.home.reviews = s.home.showReviews ? s.home.reviews : [];
   return s;
 }
 
@@ -113,9 +138,11 @@ function assertOpen() {
   if (settings().general.maintenanceMode) throw new HttpError(503, settings().general.maintenanceMessage);
 }
 
+// A visit from this computer itself, not one passed on by the tunnel.
 function isLoopback(req) {
   const a = req.socket.remoteAddress || '';
-  return (a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1') && !req.headers['x-forwarded-for'];
+  const proxied = ['x-forwarded-for', 'x-forwarded-proto', 'x-forwarded-host', 'forwarded', 'x-real-ip', 'cf-connecting-ip', 'cf-ray'].some((k) => req.headers[k]);
+  return (a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1') && !proxied;
 }
 
 // ---------- uploads ----------
@@ -322,14 +349,98 @@ async function priceItems(items) {
   return { priced, problems };
 }
 
+// ---------- orders and payments ----------
+
+// The address customers use: the public URL from the settings, or the one
+// this visit came in on.
+function baseUrl(req) {
+  return settings().general.publicUrl || `${req.protocol}://${req.get('host')}`;
+}
+
+// A secret per order, so only the customer (with the link) can see it.
+function orderToken(id) {
+  return crypto.createHmac('sha256', store.get().sessionSecret).update(`order:${id}`).digest('hex').slice(0, 32);
+}
+function checkToken(id, token) {
+  const want = Buffer.from(orderToken(id));
+  const got = Buffer.from(String(token || ''));
+  return got.length === want.length && crypto.timingSafeEqual(got, want);
+}
+function orderLink(base, order) {
+  return `${base}/order?o=${encodeURIComponent(order.id)}&t=${orderToken(order.id)}`;
+}
+
+function pricedTotals(s, priced, body) {
+  const subtotal = priced.reduce((a, i) => a + i.lineTotal, 0);
+  const { discount, error } = findDiscount(s, store.get().orders, body.discountCode, subtotal);
+  const totals = orderTotals(s, priced.map((i) => i.lineTotal), body.shippingId, discount);
+  return { totals, discountError: error || '' };
+}
+
 app.post(
   '/api/cart/price',
   wrap(async (req, res) => {
+    const s = settings();
     const { priced, problems } = await priceItems(req.body.items);
-    const totals = orderTotals(settings(), priced.map((i) => i.lineTotal), req.body.shippingId);
-    res.json({ items: priced, problems, totals, shippingOptions: shippingOptions(settings()) });
+    const { totals, discountError } = pricedTotals(s, priced, req.body);
+    res.json({ items: priced, problems, totals, discountError, shippingOptions: shippingOptions(s) });
   })
 );
+
+function addHistory(order, status, note) {
+  order.status = status;
+  order.history.push({ at: new Date().toISOString(), status, ...(note ? { note } : {}) });
+}
+
+// Stock and uploaded files are held for an order until it is cancelled.
+function releaseOrder(d, order) {
+  for (const item of order.items) {
+    if (item.type === 'product') {
+      const p = d.products.find((x) => x.id === item.productId);
+      if (p && p.stock != null) p.stock += item.quantity;
+    }
+    if (item.type === 'custom' && d.uploads[item.uploadId]?.orderId === order.id) delete d.uploads[item.uploadId].orderId;
+  }
+}
+
+function cancelUnpaid(order, reason) {
+  const s = settings();
+  const d = store.get();
+  if (order.payment?.status !== 'unpaid') return;
+  order.payment.status = 'expired';
+  releaseOrder(d, order);
+  addHistory(order, s.orders.cancelledStatus, reason);
+  store.save();
+}
+
+// Called when Stripe says a checkout session was paid (webhook, or the
+// customer coming back to the site). Safe to call more than once.
+function markPaid(order, session, base) {
+  const s = settings();
+  if (!order.payment || order.payment.status === 'paid' || order.payment.status === 'refunded') return false;
+  if (session.payment_status !== 'paid' || session.metadata?.orderId !== order.id) return false;
+  const wasExpired = order.payment.status === 'expired';
+  order.payment.status = 'paid';
+  order.payment.paidAt = new Date().toISOString();
+  order.payment.amount = (session.amount_total || 0) / 100;
+  order.payment.paymentIntent = typeof session.payment_intent === 'string' ? session.payment_intent : session.payment_intent?.id || '';
+  order.payment.sessionId = session.id;
+  if (wasExpired) {
+    // Paid at the last moment after we gave up on it: take the stock again.
+    const d = store.get();
+    for (const item of order.items) {
+      if (item.type === 'product') {
+        const p = d.products.find((x) => x.id === item.productId);
+        if (p && p.stock != null) p.stock -= item.quantity;
+      }
+      if (item.type === 'custom' && d.uploads[item.uploadId]) d.uploads[item.uploadId].orderId = order.id;
+    }
+  }
+  addHistory(order, s.orders.defaultStatus, 'Paid by card');
+  store.save();
+  mailer.sendOrderEmails(s, order, { link: orderLink(base, order) }).catch((e) => console.error('Email failed:', e.message));
+  return true;
+}
 
 app.post(
   '/api/orders',
@@ -352,21 +463,25 @@ app.post(
 
     const { priced, problems } = await priceItems(req.body.items);
     if (problems.length) throw new HttpError(409, problems.join(' '));
-    const totals = orderTotals(s, priced.map((i) => i.lineTotal), req.body.shippingId);
+    const { totals, discountError } = pricedTotals(s, priced, req.body);
+    if (discountError) throw new HttpError(409, discountError);
 
+    const card = payments.enabled(s) && !(s.payments.allowPayLater && req.body.payMethod === 'later') && totals.total > 0;
     const d = store.get();
     d.orderCounter += 1;
     const order = {
       id: store.newId(10),
       number: `${s.checkout.orderNumberPrefix}${d.orderCounter}`,
       createdAt: new Date().toISOString(),
-      status: s.orders.defaultStatus,
+      status: card ? s.orders.awaitingPaymentStatus : s.orders.defaultStatus,
       customer,
       items: priced.map((i) => (i.type === 'keychain' ? { ...i, dims: keychain.dimsFrom(s.keychains, i) } : i)),
       totals,
+      payment: { method: card ? 'card' : totals.total > 0 ? 'invoice' : 'none', status: card ? 'unpaid' : totals.total > 0 ? 'due' : 'paid' },
+      tracking: { carrier: '', number: '', url: '' },
       notes: s.store.allowOrderNotes ? String(req.body.notes || '').slice(0, 4000) : '',
       adminNotes: '',
-      history: [{ at: new Date().toISOString(), status: s.orders.defaultStatus }],
+      history: [{ at: new Date().toISOString(), status: card ? s.orders.awaitingPaymentStatus : s.orders.defaultStatus }],
     };
     d.orders.unshift(order);
     for (const item of priced) {
@@ -377,10 +492,145 @@ app.post(
       }
     }
     store.save();
-    mailer.sendOrderEmails(s, order).catch((e) => console.error('Email failed:', e.message));
-    res.json({ number: order.number, totals, message: s.checkout.thankYouMessage, paymentInstructions: s.checkout.paymentInstructions });
+    const base = baseUrl(req);
+    const link = orderLink(base, order);
+
+    if (card) {
+      try {
+        const session = await payments.createCheckout(s, order, { successUrl: `${link}&session_id={CHECKOUT_SESSION_ID}`, cancelUrl: `${link}&canceled=1` });
+        order.payment.sessionId = session.id;
+        order.payment.startedAt = new Date().toISOString();
+        store.save();
+        return res.json({ number: order.number, orderUrl: link, paymentUrl: session.url });
+      } catch (e) {
+        console.error('Stripe checkout failed:', e.message);
+        // Undo the order so the customer can simply try again.
+        releaseOrder(d, order);
+        d.orders.splice(d.orders.indexOf(order), 1);
+        store.save();
+        throw new HttpError(502, 'Card payments are not working right now. Please try again in a few minutes, or contact us.');
+      }
+    }
+    mailer.sendOrderEmails(s, order, { link }).catch((e) => console.error('Email failed:', e.message));
+    res.json({ number: order.number, orderUrl: link, totals, message: s.checkout.thankYouMessage, paymentInstructions: order.payment.status === 'due' ? s.checkout.paymentInstructions : '' });
   })
 );
+
+function findOrderFor(req) {
+  const o = store.get().orders.find((x) => x.id === req.params.id);
+  if (!o || !checkToken(o.id, req.query.t || req.body?.t)) throw new HttpError(404, 'We could not find that order. Check the link in your email.');
+  return o;
+}
+
+// What the customer sees on their order page.
+function publicOrder(o) {
+  const s = settings();
+  return {
+    number: o.number,
+    createdAt: o.createdAt,
+    status: o.status,
+    cancelled: o.status === s.orders.cancelledStatus,
+    history: o.history.map((h) => ({ at: h.at, status: h.status, note: h.note || '' })),
+    customer: { name: o.customer.name, address: o.customer.address },
+    items: o.items.map((i) => ({ title: payments.itemTitle(i), detail: payments.itemDetail(i), quantity: i.quantity, lineTotal: i.lineTotal, type: i.type })),
+    totals: o.totals,
+    payment: { method: o.payment?.method || 'invoice', status: o.payment?.status || 'due', refunded: o.payment?.refunded || 0 },
+    canPay: o.payment?.method === 'card' && o.payment.status === 'unpaid' && payments.enabled(s),
+    paymentInstructions: o.payment?.status === 'due' ? s.checkout.paymentInstructions : '',
+    tracking: o.tracking?.number ? o.tracking : null,
+    steps: s.orders.statuses.filter((x) => x !== s.orders.awaitingPaymentStatus && x !== s.orders.cancelledStatus),
+  };
+}
+
+app.get(
+  '/api/orders/:id',
+  wrap(async (req, res) => {
+    const o = findOrderFor(req);
+    const s = settings();
+    // Back from Stripe: confirm the payment now rather than waiting for the webhook.
+    if (o.payment?.method === 'card' && o.payment.status !== 'paid' && o.payment.sessionId && payments.enabled(s)) {
+      try {
+        const session = await payments.getSession(s, o.payment.sessionId);
+        markPaid(o, session, baseUrl(req));
+      } catch (e) {
+        console.error('Could not check the payment:', e.message);
+      }
+    }
+    res.json(publicOrder(o));
+  })
+);
+
+// Pay for an order whose payment page was closed or ran out of time.
+app.post(
+  '/api/orders/:id/pay',
+  wrap(async (req, res) => {
+    const o = findOrderFor(req);
+    const s = settings();
+    if (!payments.enabled(s) || o.payment?.method !== 'card') throw new HttpError(409, 'This order is not paid by card.');
+    if (o.payment.status === 'paid') return res.json({ paid: true });
+    if (o.payment.status !== 'unpaid') throw new HttpError(409, 'This order was cancelled because it was not paid in time. Please place it again.');
+    if (o.payment.sessionId) {
+      const old = await payments.getSession(s, o.payment.sessionId).catch(() => null);
+      if (old && markPaid(o, old, baseUrl(req))) return res.json({ paid: true });
+      if (old?.status === 'open') return res.json({ paymentUrl: old.url });
+    }
+    const link = orderLink(baseUrl(req), o);
+    const session = await payments.createCheckout(s, o, { successUrl: `${link}&session_id={CHECKOUT_SESSION_ID}`, cancelUrl: `${link}&canceled=1` });
+    o.payment.sessionId = session.id;
+    o.payment.startedAt = new Date().toISOString();
+    store.save();
+    res.json({ paymentUrl: session.url });
+  })
+);
+
+async function stripeWebhook(req, res) {
+  const s = settings();
+  if (!payments.enabled(s) || !s.payments.stripeWebhookSecret) return res.status(400).send('Webhooks are not set up.');
+  let event;
+  try {
+    event = payments.webhookEvent(s, req.body, req.headers['stripe-signature']);
+  } catch (e) {
+    return res.status(400).send(`Webhook signature check failed: ${e.message}`);
+  }
+  const obj = event.data.object;
+  const d = store.get();
+  if (event.type === 'checkout.session.completed' || event.type === 'checkout.session.async_payment_succeeded') {
+    const o = d.orders.find((x) => x.id === obj.metadata?.orderId);
+    if (o) markPaid(o, obj, s.general.publicUrl || '');
+  } else if (event.type === 'checkout.session.expired') {
+    const o = d.orders.find((x) => x.id === obj.metadata?.orderId);
+    if (o && o.payment?.sessionId === obj.id) cancelUnpaid(o, 'Not paid in time');
+  } else if (event.type === 'charge.refunded') {
+    const pi = typeof obj.payment_intent === 'string' ? obj.payment_intent : obj.payment_intent?.id;
+    const o = d.orders.find((x) => x.payment?.paymentIntent && x.payment.paymentIntent === pi);
+    if (o) {
+      o.payment.refunded = (obj.amount_refunded || 0) / 100;
+      if (obj.refunded) o.payment.status = 'refunded';
+      store.save();
+    }
+  }
+  res.json({ received: true });
+}
+
+// Orders still unpaid after the payment time limit: check with Stripe once
+// more, then cancel them and release their stock.
+async function expireUnpaidOrders() {
+  const s = settings();
+  if (!payments.enabled(s)) return;
+  const limit = (Math.min(1440, Math.max(30, Number(s.payments.unpaidOrderExpiryMinutes) || 60)) + 5) * 60000;
+  for (const o of store.get().orders) {
+    if (o.payment?.method !== 'card' || o.payment.status !== 'unpaid') continue;
+    if (Date.now() - Date.parse(o.payment.startedAt || o.createdAt) < limit) continue;
+    try {
+      const session = o.payment.sessionId ? await payments.getSession(s, o.payment.sessionId) : null;
+      if (session && markPaid(o, session, s.general.publicUrl || '')) continue;
+      if (session?.status === 'open') { await payments.expireSession(s, session.id); }
+      cancelUnpaid(o, 'Not paid in time');
+    } catch (e) {
+      console.error(`Could not check payment for ${o.number}:`, e.message);
+    }
+  }
+}
 
 // ---------- admin auth ----------
 
@@ -736,20 +986,152 @@ app.post('/api/admin/media', imageUpload.array('images', 10), (req, res) => {
 
 // ---------- admin orders and uploads ----------
 
-app.get('/api/admin/orders', (req, res) => res.json(store.get().orders));
+// Orders for the admin, with the customer's order page and the Stripe link.
+function adminOrder(req, o) {
+  const s = settings();
+  return {
+    ...o,
+    payment: o.payment || { method: 'invoice', status: 'due' },
+    tracking: o.tracking || { carrier: '', number: '', url: '' },
+    orderUrl: orderLink(baseUrl(req), o),
+    stripeUrl: payments.dashboardUrl(s, o.payment?.paymentIntent),
+  };
+}
+
+app.get('/api/admin/orders', (req, res) => res.json(store.get().orders.map((o) => adminOrder(req, o))));
 
 app.put('/api/admin/orders/:id', (req, res) => {
   const d = store.get();
   const o = d.orders.find((x) => x.id === req.params.id);
   if (!o) return res.status(404).json({ error: 'Order not found.' });
+  const s = settings();
+  let changed = false;
   if (req.body.status && req.body.status !== o.status) {
-    if (!settings().orders.statuses.includes(req.body.status)) return res.status(400).json({ error: 'Unknown status.' });
-    o.status = req.body.status;
-    o.history.push({ at: new Date().toISOString(), status: o.status });
+    if (!s.orders.statuses.includes(req.body.status)) return res.status(400).json({ error: 'Unknown status.' });
+    if (req.body.status === s.orders.cancelledStatus && o.status !== s.orders.cancelledStatus) releaseOrder(d, o);
+    addHistory(o, req.body.status);
+    changed = true;
   }
   if (typeof req.body.adminNotes === 'string') o.adminNotes = req.body.adminNotes.slice(0, 10000);
+  if (req.body.tracking && typeof req.body.tracking === 'object') {
+    const carrier = String(req.body.tracking.carrier || '').slice(0, 60);
+    const number = String(req.body.tracking.number || '').trim().slice(0, 100);
+    const template = s.orders.carriers.find((c) => c.name === carrier)?.trackingUrl || '';
+    o.tracking = { carrier, number, url: number && template ? template.replace('{tracking}', encodeURIComponent(number)) : '' };
+  }
+  if (req.body.paymentStatus && ['due', 'paid'].includes(req.body.paymentStatus) && o.payment?.method !== 'card') {
+    o.payment = { ...(o.payment || { method: 'invoice' }), status: req.body.paymentStatus, ...(req.body.paymentStatus === 'paid' ? { paidAt: new Date().toISOString() } : {}) };
+  }
   store.save();
-  res.json(o);
+  let emailed = false;
+  if (changed && req.body.notifyCustomer !== false) {
+    mailer.sendStatusEmail(s, o, { link: orderLink(baseUrl(req), o) })
+      .then((sent) => { if (sent) { o.history[o.history.length - 1].emailed = true; store.save(); } })
+      .catch((e) => console.error('Email failed:', e.message));
+    emailed = Boolean(s.notifications.emailEnabled && s.notifications.emailCustomerOnStatusChange && (s.notifications.statusEmailStatuses || []).includes(o.status));
+  }
+  res.json({ ...adminOrder(req, o), emailed });
+});
+
+// Refund a card payment, in full or in part, through Stripe.
+app.post(
+  '/api/admin/orders/:id/refund',
+  wrap(async (req, res) => {
+    const s = settings();
+    const o = store.get().orders.find((x) => x.id === req.params.id);
+    if (!o) throw new HttpError(404, 'Order not found.');
+    if (o.payment?.method !== 'card' || !['paid'].includes(o.payment.status) || !o.payment.paymentIntent) throw new HttpError(409, 'Only paid card orders can be refunded here.');
+    if (!payments.enabled(s)) throw new HttpError(409, 'Stripe is not set up.');
+    const left = money(o.payment.amount - (o.payment.refunded || 0));
+    const amount = req.body.amount == null ? left : money(Number(req.body.amount));
+    if (!(amount > 0) || amount > left + 0.001) throw new HttpError(400, `Refund between 0.01 and ${left.toFixed(2)}.`);
+    try {
+      await payments.refund(s, o.payment.paymentIntent, amount);
+    } catch (e) {
+      throw new HttpError(502, `Stripe refused the refund: ${e.message}`);
+    }
+    o.payment.refunded = money((o.payment.refunded || 0) + amount);
+    if (o.payment.refunded >= o.payment.amount - 0.001) o.payment.status = 'refunded';
+    o.history.push({ at: new Date().toISOString(), status: o.status, note: `Refunded ${s.general.currencySymbol}${amount.toFixed(2)}` });
+    store.save();
+    res.json(adminOrder(req, o));
+  })
+);
+
+// ---------- dashboard, export and backups ----------
+
+// Orders that count as sales: not cancelled, and paid or to be paid by
+// invoice. Unpaid card orders and fully refunded ones don't count.
+function countsAsSale(s, o) {
+  if (o.status === s.orders.cancelledStatus) return false;
+  return !o.payment || ['paid', 'due'].includes(o.payment.status);
+}
+
+app.get('/api/admin/stats', (req, res) => {
+  const s = settings();
+  const days = Math.min(365, Math.max(7, Number(req.query.days) || 30));
+  const since = Date.now() - days * 86400000;
+  const all = store.get().orders;
+  const recent = all.filter((o) => Date.parse(o.createdAt) >= since);
+  const sales = recent.filter((o) => countsAsSale(s, o));
+  const revenue = money(sales.reduce((a, o) => a + o.totals.total - (o.payment?.refunded || 0), 0));
+  const byDay = new Map();
+  for (let i = days - 1; i >= 0; i--) byDay.set(new Date(Date.now() - i * 86400000).toISOString().slice(0, 10), { revenue: 0, orders: 0 });
+  for (const o of sales) {
+    const day = byDay.get(o.createdAt.slice(0, 10));
+    if (day) { day.revenue = money(day.revenue + o.totals.total); day.orders += 1; }
+  }
+  const items = new Map();
+  for (const o of sales) {
+    for (const i of o.items) {
+      const name = i.type === 'product' ? i.name : i.type === 'keychain' ? 'Custom keychains' : 'Custom prints (uploads)';
+      const row = items.get(name) || { name, quantity: 0, revenue: 0 };
+      row.quantity += i.quantity;
+      row.revenue = money(row.revenue + i.lineTotal);
+      items.set(name, row);
+    }
+  }
+  const statusCounts = {};
+  for (const o of all) statusCounts[o.status] = (statusCounts[o.status] || 0) + 1;
+  res.json({
+    days,
+    revenue,
+    orders: sales.length,
+    averageOrder: sales.length ? money(revenue / sales.length) : 0,
+    awaitingPayment: all.filter((o) => o.payment?.status === 'unpaid').length,
+    toDo: all.filter((o) => ![s.orders.cancelledStatus, 'Completed', 'Shipped', s.orders.awaitingPaymentStatus].includes(o.status)).length,
+    byDay: [...byDay].map(([date, v]) => ({ date, ...v })),
+    topItems: [...items.values()].sort((a, b) => b.revenue - a.revenue).slice(0, 8),
+    statusCounts,
+    discountUses: Object.entries(all.reduce((acc, o) => { if (o.totals.discountCode && o.status !== s.orders.cancelledStatus) acc[o.totals.discountCode] = (acc[o.totals.discountCode] || 0) + 1; return acc; }, {})).map(([code, uses]) => ({ code, uses })),
+  });
+});
+
+app.get('/api/admin/orders.csv', (req, res) => {
+  const cell = (v) => {
+    const t = String(v ?? '');
+    // Leading = + - @ would run as a formula in a spreadsheet.
+    const safe = /^[=+\-@\t\r]/.test(t) ? `'${t}` : t;
+    return /[",\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+  };
+  const head = ['Order', 'Date', 'Status', 'Payment', 'Name', 'Email', 'Phone', 'Items', 'Subtotal', 'Discount', 'Discount code', 'Shipping', 'Tax', 'Total', 'Refunded', 'Shipping method', 'Tracking'];
+  const rows = store.get().orders.map((o) => [
+    o.number, o.createdAt.slice(0, 19).replace('T', ' '), o.status, o.payment ? `${o.payment.method} ${o.payment.status}` : '',
+    o.customer.name, o.customer.email, o.customer.phone,
+    o.items.map((i) => `${i.quantity} x ${payments.itemTitle(i)}`).join('; '),
+    o.totals.subtotal, o.totals.discount || 0, o.totals.discountCode || '', o.totals.shipping, o.totals.tax, o.totals.total, o.payment?.refunded || 0,
+    o.totals.shippingName, o.tracking?.number ? `${o.tracking.carrier} ${o.tracking.number}`.trim() : '',
+  ]);
+  res.set('Content-Disposition', `attachment; filename="orders-${new Date().toISOString().slice(0, 10)}.csv"`);
+  res.type('text/csv').send([head, ...rows].map((r) => r.map(cell).join(',')).join('\r\n'));
+});
+
+app.get('/api/admin/backups', (req, res) => res.json(backups.list()));
+app.post('/api/admin/backups', (req, res) => res.json(backups.make(true)));
+app.get('/api/admin/backups/:file', (req, res) => {
+  const file = backups.pathOf(req.params.file);
+  if (!file) return res.status(404).json({ error: 'Backup not found.' });
+  res.download(file);
 });
 
 // Print file for a keychain in an order: 3MF with two parts (default), or STL
@@ -817,6 +1199,9 @@ app.get('/vendor/keychain-fonts/:file', (req, res) => {
   res.type('font/woff').sendFile(keychain.fontPath(id));
 });
 app.use('/media', express.static(store.MEDIA_DIR, { maxAge: '7d' }));
+app.get('/sitemap.xml', (req, res) => res.type('application/xml').send(seo.sitemap(settings(), store.get(), baseUrl(req))));
+app.get('/robots.txt', (req, res) => res.type('text').send(seo.robots(baseUrl(req))));
+app.use(seo.pages(settings, store.get, baseUrl));
 app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'] }));
 
 app.use('/api', (req, res) => res.status(404).json({ error: 'Not found.' }));
@@ -877,6 +1262,9 @@ cleanOrphanModels();
 
 setInterval(cleanOldUploads, 60000).unref();
 cleanOldUploads();
+setInterval(() => expireUnpaidOrders().catch((e) => console.error(e)), 5 * 60000).unref();
+setInterval(() => backups.daily(settings().backups), 3600000).unref();
+backups.daily(settings().backups);
 
 if (require.main === module) {
   app.listen(PORT, HOST, () => {

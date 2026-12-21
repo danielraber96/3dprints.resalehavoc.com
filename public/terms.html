@@ -17,6 +17,7 @@
         <div class="policy">
           <div class="page-head"><h1>Terms &amp; policies</h1><p>The small print, kept short and friendly.</p></div>
           <section class="card"><h2 style="font-size:1.3rem">📝 Terms</h2><p class="prose" style="margin:0">${esc(l.termsText)}</p></section>
+          ${l.shippingPolicyText ? `<section class="card"><h2 style="font-size:1.3rem">🚚 Shipping</h2><p class="prose" style="margin:0">${esc(l.shippingPolicyText)}</p></section>` : ''}
           <section class="card"><h2 style="font-size:1.3rem">↩️ Returns</h2><p class="prose" style="margin:0">${esc(l.returnPolicyText)}</p></section>
           <section class="card"><h2 style="font-size:1.3rem">🔒 Privacy</h2><p class="prose" style="margin:0">${esc(l.privacyText)}</p></section>
         </div>`;

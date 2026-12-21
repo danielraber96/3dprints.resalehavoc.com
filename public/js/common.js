@@ -146,14 +146,14 @@ function applyPageExtras(s) {
     st.textContent = a.customCss;
     document.head.append(st);
   }
-  if (safeUrl(a.faviconUrl)) {
+  if (safeUrl(a.faviconUrl) && !document.querySelector('link[rel="icon"]')) {
     const l = document.createElement('link');
     l.rel = 'icon';
     l.href = safeUrl(a.faviconUrl);
     document.head.append(l);
   }
   const meta = (name, content) => {
-    if (!content) return;
+    if (!content || document.querySelector(`meta[name="${name}"]`)) return;
     const m = document.createElement('meta');
     m.name = name;
     m.content = content;
@@ -238,6 +238,39 @@ function footer(s) {
 
 // Call at the top of every public page. Resolves to the settings, or null if
 // the site is in maintenance mode (the page body is replaced).
+// A grid of photos that open larger when clicked.
+export function galleryHtml(items) {
+  const ok = (items || []).filter((g) => safeUrl(g.imageUrl));
+  if (!ok.length) return '';
+  return `<div class="gallery">${ok.map((g) => `<figure><button type="button" data-full="${esc(safeUrl(g.imageUrl))}" data-caption="${esc(g.caption || '')}" aria-label="View photo${g.caption ? `: ${esc(g.caption)}` : ''}"><img src="${esc(safeUrl(g.imageUrl))}" alt="${esc(g.caption || '')}" loading="lazy"></button>${g.caption ? `<figcaption>${esc(g.caption)}</figcaption>` : ''}</figure>`).join('')}</div>`;
+}
+
+export function wireGalleries(root = document) {
+  root.querySelectorAll('.gallery button[data-full]').forEach((b) => b.addEventListener('click', () => {
+    let d = document.getElementById('lightbox');
+    if (!d) {
+      d = document.createElement('dialog');
+      d.id = 'lightbox';
+      d.className = 'lightbox';
+      d.innerHTML = '<button class="close" type="button" aria-label="Close">×</button><img alt=""><p></p>';
+      d.addEventListener('click', (e) => { if (e.target === d || e.target.classList.contains('close')) d.close(); });
+      document.body.append(d);
+    }
+    d.querySelector('img').src = b.dataset.full;
+    d.querySelector('img').alt = b.dataset.caption;
+    d.querySelector('p').textContent = b.dataset.caption;
+    d.showModal();
+  }));
+}
+
+export function reviewsHtml(reviews) {
+  return `<div class="reviews">${reviews.filter((r) => r.text).map((r) => {
+    const n = Math.min(5, Math.max(1, Math.round(Number(r.rating) || 5)));
+    return `<figure class="card review"><div class="stars" role="img" aria-label="${n} out of 5 stars">${'★'.repeat(n)}${'☆'.repeat(5 - n)}</div>
+      <blockquote>“${esc(r.text)}”</blockquote><figcaption>${esc(r.name || 'A happy customer')}${r.location ? ` · ${esc(r.location)}` : ''}</figcaption></figure>`;
+  }).join('')}</div>`;
+}
+
 export async function initPage(active) {
   const s = await getSettings();
   applyTheme(s);

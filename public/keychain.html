@@ -43,6 +43,7 @@
           <label for="text">Your text</label>
           <input id="text" class="kc-text" autocomplete="off" spellcheck="false">
           <div class="kc-text-foot"><span id="text-msg" class="muted"></span><span id="count" class="muted"></span></div>
+          <div class="kc-fits hidden" id="fits"></div>
         </div>
         <div class="field"><label>Font</label><div class="chips kc-fonts" id="fonts"></div></div>
         <div class="field"><label>Shape</label><div class="chips" id="shapes"></div></div>
@@ -72,14 +73,15 @@
         <p class="muted" style="font-size:.85rem" id="note"></p>
       </aside>
     </div>
+    <section class="section hidden" id="kc-gallery" style="padding-bottom:0"><div class="section-head"><h2>Made for customers like you</h2></div><div id="kc-gallery-grid"></div></section>
   </main>
 
   <script type="module">
     import * as THREE from 'three';
     import { parse as parseFont } from 'opentype.js';
-    import { initPage, esc, money, addToCart, toast, swatchColor, $ } from '/js/common.js';
+    import { initPage, esc, money, addToCart, toast, swatchColor, galleryHtml, wireGalleries, $ } from '/js/common.js';
     import { ModelViewer, colorFromName } from '/js/viewer.js';
-    import { keychainGeometries } from '/js/keychain-model.js';
+    import { keychainGeometries, keychainShapes } from '/js/keychain-model.js';
 
     const s = await initPage('keychain');
     const k = s?.keychains;
@@ -90,6 +92,12 @@
       $('#title').textContent = k.heading;
       $('#intro').textContent = k.intro;
       $('#note').textContent = k.note;
+      const gal = k.showGallery ? galleryHtml(k.gallery) : '';
+      if (gal) {
+        $('#kc-gallery-grid').innerHTML = gal;
+        $('#kc-gallery').classList.remove('hidden');
+        wireGalleries($('#kc-gallery'));
+      }
       document.title = `${k.heading} · ${s.general.siteName}`;
       const textInput = $('#text');
       textInput.placeholder = k.placeholderText;
@@ -151,6 +159,40 @@
       $('#custom-range').addEventListener('input', (e) => setCustom(e.target.value, 'range'));
       $('#custom-h').addEventListener('input', (e) => { if (e.target.value !== '') setCustom(e.target.value, 'number'); });
       $('#custom-h').addEventListener('change', (e) => setCustom(e.target.value, 'change'));
+
+      // When the text is too long for the chosen size: buttons for the sizes it fits.
+      function fitsIn(font, text) {
+        const lh = (d) => {
+          try { return keychainShapes({ font, text, shape: state.shape, dims: { ...dims(), ...d }, ClipperLib: window.ClipperLib }).letterHeightMm; } catch { return 0; }
+        };
+        const out = [];
+        const cur = chosenSize().maxLengthMm;
+        for (const z of [...info.sizes].sort((a, b) => a.lengthMm - b.lengthMm)) {
+          if (z.id === state.size || z.lengthMm <= cur) continue;
+          if (lh({ maxLengthMm: z.lengthMm, maxHeightMm: z.heightMm }) >= k.minLetterHeightMm - 0.05) { out.push({ id: z.id, label: `${z.name} (${z.lengthMm} × ${z.heightMm} mm)` }); break; }
+        }
+        if (k.allowCustomSize) {
+          for (let len = Math.max(k.customMinLengthMm, Math.ceil(cur) + 1); len <= k.customMaxLengthMm; len += 1) {
+            if (lh({ maxLengthMm: len, maxHeightMm: Math.round(len * info.heightPerLength * 10) / 10 }) >= k.minLetterHeightMm - 0.05) {
+              if (!out.length || len < info.sizes.find((z) => z.id === out[0].id).lengthMm) out.push({ id: 'custom', len, label: `Custom, ${len} mm long` });
+              break;
+            }
+          }
+        }
+        return out;
+      }
+      $('#fits').addEventListener('click', (e) => {
+        const b = e.target.closest('button[data-fit]');
+        if (!b) return;
+        if (b.dataset.fit === 'custom') {
+          state.customLength = Number(b.dataset.len);
+          $('#custom-range').value = state.customLength;
+          $('#custom-h').value = state.customLength;
+        }
+        state.size = b.dataset.fit;
+        refreshButtons();
+        rebuild();
+      });
 
       // ----- fonts: parsed for the 3D model, and loaded so the buttons show them -----
       const fonts = {};
@@ -291,6 +333,13 @@
           if (valid && g.letterHeightMm < k.minLetterHeightMm - 0.05) {
             valid = false;
             $('#text-msg').innerHTML = `<span style="color:var(--danger, #c0392b)">${esc(tooSmallMsg(g.letterHeightMm))}</span>`;
+            const fits = fitsIn(font, printable);
+            $('#fits').innerHTML = fits.length
+              ? `<span>Fits in:</span> ${fits.map((f) => `<button type="button" class="btn secondary small" data-fit="${esc(f.id)}" ${f.len ? `data-len="${f.len}"` : ''}>${esc(f.label)}</button>`).join(' ')}`
+              : '<span>Try fewer letters: it is too long for every size.</span>';
+            $('#fits').classList.remove('hidden');
+          } else {
+            $('#fits').classList.add('hidden');
           }
         }
         firstBuild = false;

@@ -12,7 +12,7 @@
 <body>
   <main class="home" id="home"></main>
   <script type="module">
-    import { initPage, api, esc, money, safeUrl, swatchColor, $ } from '/js/common.js';
+    import { initPage, api, esc, money, safeUrl, swatchColor, galleryHtml, wireGalleries, reviewsHtml, $ } from '/js/common.js';
 
     const s = await initPage('shop');
     if (s) {
@@ -100,6 +100,14 @@
       }
 
       // materials
+      // photos of real prints
+      const gallery = h.showGallery ? galleryHtml(h.gallery) : '';
+      if (gallery) {
+        sections.push(`<section class="section" style="padding-top:12px"><div class="wrap">
+          <div class="section-head"><h2>${esc(h.galleryTitle)}</h2></div>${gallery}
+        </div></section>`);
+      }
+
       if (h.showMaterials && s.materials.length) {
         sections.push(`<section class="section tint"><div class="wrap">
           <div class="section-head"><h2>${esc(h.materialsTitle)}</h2></div>
@@ -119,6 +127,13 @@
         </div></div></section>`);
       }
 
+      // reviews
+      if (h.showReviews && h.reviews.some((r) => r.text)) {
+        sections.push(`<section class="section tint"><div class="wrap">
+          <div class="section-head"><h2>${esc(h.reviewsTitle)}</h2></div>${reviewsHtml(h.reviews)}
+        </div></section>`);
+      }
+
       // FAQ
       if (h.showFaq && h.faq.length) {
         sections.push(`<section class="section" style="padding-top:12px"><div class="wrap">
@@ -128,6 +143,7 @@
       }
 
       $('#home').innerHTML = sections.join('');
+      wireGalleries($('#home'));
 
       if (hero3d) {
         import('/js/hero3d.js').then(({ startHero3d }) => startHero3d($('#hero-3d'), a.primaryColor, a.accentColor)).catch(() => {});

@@ -87,7 +87,7 @@ $('#logout').addEventListener('click', async () => {
 
 // ======================= tabs =======================
 
-const TABS = { orders: renderOrders, products: renderProducts, uploads: renderUploads, settings: renderSettings, account: renderAccount };
+const TABS = { dashboard: renderDashboard, orders: renderOrders, products: renderProducts, uploads: renderUploads, settings: renderSettings, account: renderAccount };
 let leaveGuard = null; // returns true if it's OK to leave the current tab
 
 function openTab(name) {
@@ -108,14 +108,25 @@ for (const b of $$('.admin-nav button[data-tab]')) b.addEventListener('click', (
 
 // ======================= orders =======================
 
+const PAY_LABELS = { paid: ['Paid', 'ok'], due: ['Payment due', 'warn'], unpaid: ['Not paid yet', 'warn'], refunded: ['Refunded', ''], expired: ['Not paid', 'bad'] };
+function payBadge(o) {
+  const p = o.payment || { method: 'invoice', status: 'due' };
+  const [label, cls] = PAY_LABELS[p.status] || [p.status, ''];
+  return `<span class="badge pay ${cls}">${p.method === 'card' ? '💳 ' : ''}${esc(label)}${p.status === 'paid' && p.refunded ? ' (part refunded)' : ''}</span>`;
+}
+
 async function renderOrders() {
   const [orders, full] = await Promise.all([call('/api/admin/orders'), call('/api/admin/settings')]);
   const statuses = full.settings.orders.statuses;
+  const carriers = full.settings.orders.carriers || [];
+  const notif = full.settings.notifications;
+  const emailsOn = notif.emailEnabled && notif.emailCustomerOnStatusChange;
   const v = $('#view');
   v.innerHTML = `
     <div class="head"><h1>Orders</h1>
       <input id="o-search" type="search" placeholder="Search orders" style="max-width:240px">
       <select id="o-status" style="max-width:200px"><option value="">All statuses</option>${statuses.map((s) => `<option>${esc(s)}</option>`).join('')}</select>
+      <a class="btn secondary small" href="/api/admin/orders.csv">Export CSV</a>
     </div>
     <div class="wrap-x"><table class="list"><thead><tr><th>Order</th><th>Date</th><th>Customer</th><th>Items</th><th>Total</th><th>Status</th></tr></thead><tbody id="o-rows"></tbody></table></div>
     <div id="o-detail"></div>`;
@@ -130,7 +141,7 @@ async function renderOrders() {
         <td>${fmtDate(o.createdAt)}</td>
         <td>${esc(o.customer.name)}<div class="muted" style="font-size:.85rem">${esc(o.customer.email)}</div></td>
         <td>${o.items.reduce((a, i) => a + i.quantity, 0)}${o.items.some((i) => i.type === 'custom') ? ' <span class="badge">custom</span>' : ''}${o.items.some((i) => i.type === 'keychain') ? ' <span class="badge">keychain</span>' : ''}</td>
-        <td>${fmtMoney(o.totals.total)}</td>
+        <td>${fmtMoney(o.totals.total)}<div>${payBadge(o)}</div></td>
         <td><span class="status-pill">${esc(o.status)}</span></td>
       </tr>`).join('') : '<tr><td colspan="6" class="muted">No orders yet.</td></tr>';
   };
@@ -150,8 +161,34 @@ async function renderOrders() {
     d.innerHTML = `
       <div class="panel" style="margin-top:20px">
         <div class="head"><h1 style="font-size:1.4rem">Order ${esc(o.number)}</h1>
-          <select id="od-status" style="max-width:220px">${statuses.map((s) => `<option ${s === o.status ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>
+          <a class="btn secondary small" href="${esc(o.orderUrl)}" target="_blank" rel="noopener" title="The page your customer sees (the link from their email)">Customer's order page ↗</a>
           <button class="btn danger small" id="od-delete">Delete order</button>
+        </div>
+        <div class="order-actions">
+          <div class="field" style="margin:0"><label for="od-status">Status</label>
+            <select id="od-status">${statuses.map((s) => `<option ${s === o.status ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>
+            <label class="check" style="margin-top:6px;font-size:.88rem" title="${emailsOn ? 'Sends an email when the new status is one of the statuses picked under Settings > Email notifications.' : 'Turn on emails under Settings > Email notifications.'}"><input type="checkbox" id="od-notify" ${emailsOn ? 'checked' : 'disabled'}> Email the customer about the new status</label>
+          </div>
+          <div class="field" style="margin:0"><label for="od-carrier">Shipping carrier</label>
+            <select id="od-carrier"><option value="">None</option>${carriers.map((c) => `<option ${c.name === o.tracking.carrier ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></div>
+          <div class="field" style="margin:0"><label for="od-tracking">Tracking number</label>
+            <input id="od-tracking" value="${esc(o.tracking.number)}" autocomplete="off">
+            ${o.tracking.url ? `<a href="${esc(o.tracking.url)}" target="_blank" rel="noopener" style="font-size:.88rem">Track ↗</a>` : ''}</div>
+        </div>
+        <div class="pay-box">
+          <h2 style="margin:0">Payment ${payBadge(o)}</h2>
+          <div class="kv" style="margin-top:8px">
+            <div>Method</div><div>${o.payment.method === 'card' ? 'Card (Stripe)' : o.payment.method === 'none' ? 'Nothing to pay' : 'Pay later (invoice, cash…)'}</div>
+            ${o.payment.amount ? `<div>Paid</div><div>${fmtMoney(o.payment.amount)}${o.payment.paidAt ? ` on ${fmtDate(o.payment.paidAt)}` : ''}</div>` : ''}
+            ${o.payment.refunded ? `<div>Refunded</div><div>${fmtMoney(o.payment.refunded)}</div>` : ''}
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-top:10px">
+            ${o.stripeUrl ? `<a class="btn secondary small" href="${esc(o.stripeUrl)}" target="_blank" rel="noopener">View in Stripe ↗</a>` : ''}
+            ${o.payment.method === 'card' && o.payment.status === 'paid' ? `<div class="field" style="margin:0"><label for="od-refund-amt">Refund amount</label><input id="od-refund-amt" type="number" step="0.01" min="0.01" placeholder="${(o.payment.amount - (o.payment.refunded || 0)).toFixed(2)} (all)" style="width:150px"></div><button class="btn secondary small" id="od-refund">Refund</button>` : ''}
+            ${o.payment.method === 'invoice' && o.payment.status === 'due' ? '<button class="btn secondary small" id="od-mark-paid">Mark as paid</button>' : ''}
+            ${o.payment.method === 'invoice' && o.payment.status === 'paid' ? '<button class="btn secondary small" id="od-mark-due">Mark as not paid</button>' : ''}
+          </div>
+          <div id="od-pay-msg"></div>
         </div>
         <div class="row" style="align-items:start">
           <div>
@@ -170,13 +207,14 @@ async function renderOrders() {
             <h2>Totals</h2>
             <div class="kv">
               <div>Subtotal</div><div>${fmtMoney(t.subtotal)}</div>
+              ${t.discount ? `<div>Discount (${esc(t.discountCode)})</div><div>−${fmtMoney(t.discount)}</div>` : ''}
               ${t.minimumAdjustment ? `<div>Minimum order adj.</div><div>${fmtMoney(t.minimumAdjustment)}</div>` : ''}
               <div>Shipping</div><div>${fmtMoney(t.shipping)}</div>
               ${t.tax ? `<div>Tax</div><div>${fmtMoney(t.tax)}</div>` : ''}
               <div><strong>Total</strong></div><div><strong>${fmtMoney(t.total)}</strong></div>
             </div>
             <h2 style="margin-top:16px">History</h2>
-            ${o.history.map((h) => `<div class="muted" style="font-size:.9rem">${fmtDate(h.at)}: ${esc(h.status)}</div>`).join('')}
+            ${o.history.map((h) => `<div class="muted" style="font-size:.9rem">${fmtDate(h.at)}: ${esc(h.status)}${h.note ? ` · ${esc(h.note)}` : ''}${h.emailed ? ' · ✉️ emailed' : ''}</div>`).join('')}
           </div>
         </div>
         <h2 style="margin-top:20px">Items</h2>
@@ -205,12 +243,37 @@ async function renderOrders() {
 
     $('#od-save').addEventListener('click', async () => {
       try {
-        const updated = await call(`/api/admin/orders/${o.id}`, { method: 'PUT', body: { status: $('#od-status').value, adminNotes: $('#od-notes').value } });
+        const updated = await call(`/api/admin/orders/${o.id}`, {
+          method: 'PUT',
+          body: { status: $('#od-status').value, adminNotes: $('#od-notes').value, notifyCustomer: $('#od-notify').checked, tracking: { carrier: $('#od-carrier').value, number: $('#od-tracking').value } },
+        });
         Object.assign(o, updated);
         rows();
         showOrder(o);
-        $('#od-msg').textContent = 'Saved.';
+        $('#od-msg').textContent = updated.emailed ? 'Saved. The customer is being emailed.' : 'Saved.';
       } catch (e) { $('#od-msg').textContent = e.message; }
+    });
+    const payUpdate = async (body, msg) => {
+      try {
+        Object.assign(o, await call(`/api/admin/orders/${o.id}`, { method: 'PUT', body }));
+        rows();
+        showOrder(o);
+        flash($('#od-pay-msg'), msg);
+      } catch (e) { flash($('#od-pay-msg'), e.message, 'error'); }
+    };
+    $('#od-mark-paid')?.addEventListener('click', () => payUpdate({ paymentStatus: 'paid' }, 'Marked as paid.'));
+    $('#od-mark-due')?.addEventListener('click', () => payUpdate({ paymentStatus: 'due' }, 'Marked as not paid.'));
+    $('#od-refund')?.addEventListener('click', async () => {
+      const raw = $('#od-refund-amt').value;
+      const left = o.payment.amount - (o.payment.refunded || 0);
+      const amount = raw === '' ? left : Number(raw);
+      if (!confirm(`Refund ${fmtMoney(amount)} to the customer's card? This can't be undone.`)) return;
+      try {
+        Object.assign(o, await call(`/api/admin/orders/${o.id}/refund`, { method: 'POST', body: raw === '' ? {} : { amount } }));
+        rows();
+        showOrder(o);
+        flash($('#od-pay-msg'), `Refunded ${fmtMoney(amount)}. It shows on the customer's statement in 5 to 10 days.`);
+      } catch (e) { flash($('#od-pay-msg'), e.message, 'error'); }
     });
     $('#od-delete').addEventListener('click', async () => {
       if (!confirm(`Delete order ${o.number}? This can't be undone.`)) return;
@@ -220,6 +283,74 @@ async function renderOrders() {
       rows();
     });
   }
+}
+
+// ======================= dashboard =======================
+
+function revenueChart(byDay) {
+  const W = 720, H = 200, padL = 52, padB = 22, padT = 10;
+  const max = Math.max(1, ...byDay.map((d) => d.revenue));
+  const nice = (() => { const m = 10 ** Math.floor(Math.log10(max)); return Math.ceil(max / m) * m; })();
+  const slot = (W - padL) / byDay.length;
+  const bw = Math.max(2, slot - 2);
+  const y = (v) => H - padB - (v / nice) * (H - padB - padT);
+  const grid = [0, 0.5, 1].map((f) => `<line x1="${padL}" x2="${W}" y1="${y(nice * f)}" y2="${y(nice * f)}"/><text x="${padL - 6}" y="${y(nice * f) + 4}" text-anchor="end">${esc(fmtMoney(nice * f).replace(/\.00$/, ''))}</text>`).join('');
+  const every = Math.ceil(byDay.length / 8);
+  const bars = byDay.map((d, i) => {
+    const x = padL + i * slot + 1;
+    const h = Math.max(0, H - padB - y(d.revenue));
+    const r = Math.min(4, bw / 2, h);
+    const label = `${new Date(`${d.date}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}: ${fmtMoney(d.revenue)} from ${d.orders} order${d.orders === 1 ? '' : 's'}`;
+    // A tall transparent hit area makes small bars easy to hover.
+    return `<g><title>${esc(label)}</title><rect x="${x}" y="${padT}" width="${bw}" height="${H - padB - padT}" fill="transparent"/>
+      ${h > 0 ? `<path class="barp" d="M${x},${H - padB} v${-(h - r)} q0,${-r} ${r},${-r} h${bw - 2 * r} q${r},0 ${r},${r} v${h - r} z"/>` : ''}
+      ${i % every === 0 ? `<text x="${x + bw / 2}" y="${H - 6}" text-anchor="middle">${esc(new Date(`${d.date}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }))}</text>` : ''}</g>`;
+  }).join('');
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Sales per day">${grid}${bars}</svg>`;
+}
+
+async function renderDashboard() {
+  const v = $('#view');
+  let days = Number(sessionStorage.getItem('dash_days')) || 30;
+  async function draw() {
+    const [st, backupList, full] = await Promise.all([call(`/api/admin/stats?days=${days}`), call('/api/admin/backups'), call('/api/admin/settings')]);
+    const fs = full.settings;
+    const maxItem = Math.max(1, ...st.topItems.map((i) => i.revenue));
+    const card = (k, val, extra = '') => `<div class="stat-card"><div class="k">${esc(k)}</div><div class="v">${val}${extra}</div></div>`;
+    v.innerHTML = `
+      <div class="head"><h1>Dashboard</h1>
+        <select id="d-days" style="max-width:180px">${[7, 30, 90, 365].map((n) => `<option value="${n}" ${n === days ? 'selected' : ''}>Last ${n === 365 ? 'year' : `${n} days`}</option>`).join('')}</select>
+        <a class="btn secondary small" href="/api/admin/orders.csv">Export orders (CSV)</a>
+      </div>
+      ${!fs.payments.stripeEnabled ? '<div class="notice info">Card payments are off. Turn them on under Settings &gt; Payments (Stripe).</div>' : ''}
+      <div class="stat-cards">
+        ${card('Sales', esc(fmtMoney(st.revenue)))}
+        ${card('Orders', st.orders)}
+        ${card('Average order', esc(fmtMoney(st.averageOrder)))}
+        ${card('To do', st.toDo, ' <small>open orders</small>')}
+        ${card('Waiting for payment', st.awaitingPayment)}
+      </div>
+      <section class="panel"><h2 style="margin-top:0">Sales per day</h2>${revenueChart(st.byDay)}
+        <p class="help" style="margin:4px 0 0">Paid orders and pay-later orders, minus refunds in the totals above. Cancelled and unpaid card orders don't count. Hover a bar for that day.</p></section>
+      <div class="dash-grid" style="margin-top:18px">
+        <section class="panel"><h2 style="margin-top:0">Best sellers</h2>
+          ${st.topItems.length ? st.topItems.map((i) => `<div class="hbar"><strong>${esc(i.name)}</strong><span>${esc(fmtMoney(i.revenue))} · ${i.quantity} sold</span><div class="track"><span style="width:${(i.revenue / maxItem) * 100}%"></span></div></div>`).join('') : '<p class="muted">No sales in this period yet.</p>'}
+          ${st.discountUses.length ? `<h3>Discount codes used</h3><div class="kv">${st.discountUses.map((d) => `<div>${esc(d.code)}</div><div>${d.uses}×</div>`).join('')}</div>` : ''}
+        </section>
+        <section class="panel"><h2 style="margin-top:0">Orders by status</h2>
+          <div class="kv">${fs.orders.statuses.filter((x) => st.statusCounts[x]).map((x) => `<div>${esc(x)}</div><div>${st.statusCounts[x]}</div>`).join('') || '<div class="muted">No orders yet.</div>'}</div>
+          <h2 style="margin-top:22px">Backups</h2>
+          <p class="help">${fs.backups.automaticBackups ? `A copy of all orders, products and settings is saved every day and kept for ${fs.backups.keepDays} days.` : 'Daily backups are off (Settings &gt; Backups).'} They are saved in the data/backups folder on this computer.</p>
+          <button class="btn secondary small" id="d-backup">Back up now</button> <span id="d-backup-msg" class="muted"></span>
+          <div style="margin-top:10px;max-height:220px;overflow:auto">${backupList.length ? backupList.map((b) => `<div class="kv" style="grid-template-columns:1fr auto auto;font-size:.9rem;margin-bottom:4px"><div>${esc(fmtDate(b.createdAt))}</div><div>${fmtSize(b.size)}</div><div><a href="/api/admin/backups/${encodeURIComponent(b.name)}">Download</a></div></div>`).join('') : '<p class="muted">No backups yet.</p>'}</div>
+        </section>
+      </div>`;
+    $('#d-days').addEventListener('change', (e) => { days = Number(e.target.value); sessionStorage.setItem('dash_days', days); draw(); });
+    $('#d-backup').addEventListener('click', async () => {
+      try { await call('/api/admin/backups', { method: 'POST' }); draw(); } catch (e) { $('#d-backup-msg').textContent = e.message; }
+    });
+  }
+  await draw();
 }
 
 // ======================= products =======================
@@ -551,18 +682,24 @@ const SECTION_TITLES = {
   pricing: 'Pricing', printer: 'Printer', materials: 'Materials', infillOptions: 'Infill options', layerHeights: 'Layer heights',
   finishes: 'Finishes', shipping: 'Shipping', checkout: 'Checkout', orders: 'Orders', notifications: 'Email notifications',
   security: 'Security', seo: 'Search engines (SEO)', social: 'Social links', legal: 'Terms & policies',
+  payments: 'Payments (Stripe)', discounts: 'Discount codes', backups: 'Backups',
 };
 const SELECTS = {
   'quoting.defaultUnit': [['mm', 'Millimeters'], ['cm', 'Centimeters'], ['in', 'Inches']],
+  'discounts.type': [['percent', 'Percent off'], ['amount', 'Amount off']],
   'store.defaultSort': [['featured', 'Featured'], ['newest', 'Newest'], ['price-asc', 'Price: low to high'], ['price-desc', 'Price: high to low'], ['name', 'Name']],
 };
-const LABEL_FIXES = { mm: 'mm', mb: 'MB', gcm3: '(g/cm³)', kg: 'kg', cm2: 'cm²', mm3: 'mm³', url: 'URL', px: '(px)', css: 'CSS', smtp: 'SMTP', seo: 'SEO', id: 'ID', hero3d: 'hero 3D shape', xmm: 'X (mm)', ymm: 'Y (mm)', zmm: 'Z (mm)', sec: 'second', tpu: 'TPU', cta: 'call-to-action', faq: 'FAQ' };
+const LABEL_FIXES = { mm: 'mm', mb: 'MB', gcm3: '(g/cm³)', kg: 'kg', cm2: 'cm²', mm3: 'mm³', url: 'URL', px: '(px)', css: 'CSS', smtp: 'SMTP', seo: 'SEO', id: 'ID', hero3d: 'hero 3D shape', xmm: 'X (mm)', ymm: 'Y (mm)', zmm: 'Z (mm)', sec: 'second', tpu: 'TPU', cta: 'call-to-action', faq: 'FAQ', og: 'link preview' };
 
 function labelFor(key) {
   const words = key.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').split(' ');
   const out = words.map((w) => LABEL_FIXES[w.toLowerCase()] || w.toLowerCase()).join(' ').replace(/ per /g, ' per ');
   return out.charAt(0).toUpperCase() + out.slice(1);
 }
+
+const isImageUrl = (key) => /^(logoUrl|faviconUrl|heroImageUrl|ogImageUrl|imageUrl)$/.test(key);
+const uploadBtn = (targetId) => `<label class="btn secondary small upload-btn" title="Upload a picture">Upload<input type="file" accept="image/*" hidden data-upload-for="${targetId}"></label>`;
+const previewImg = (url) => (/^(\/media\/|https?:\/\/)/.test(url || '') ? `<img class="url-preview" src="${esc(url)}" alt="">` : '');
 
 const isLongText = (key) => key !== 'fromAddress' && key !== 'placeholderText' && /(text|message|css|description|intro|disclaimer|instructions|address|subtitle)$/i.test(key);
 const isColor = (key) => /color$/i.test(key) && !/^default(Base|Text)Color$/.test(key);
@@ -600,7 +737,7 @@ async function renderSettings() {
     let input;
     if (SELECTS[p]) {
       input = `<select id="${id}" data-path="${esc(JSON.stringify(path))}">${SELECTS[p].map(([val, l]) => `<option value="${val}" ${val === value ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
-    } else if (p === 'orders.defaultStatus') {
+    } else if (['orders.defaultStatus', 'orders.awaitingPaymentStatus', 'orders.cancelledStatus'].includes(p)) {
       input = `<select id="${id}" data-path="${esc(JSON.stringify(path))}">${draft.orders.statuses.map((s) => `<option ${s === value ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>`;
     } else if (Array.isArray(value)) {
       input = `<input id="${id}" data-path="${esc(JSON.stringify(path))}" data-list="1" value="${esc(value.join(', '))}">`;
@@ -611,7 +748,8 @@ async function renderSettings() {
     } else if (isLongText(key)) {
       return `<div class="field wide"><label for="${id}">${esc(labelFor(key))}</label><textarea id="${id}" rows="${key === 'customCss' ? 6 : 3}" data-path="${esc(JSON.stringify(path))}">${esc(value)}</textarea>${help}</div>`;
     } else {
-      input = `<input id="${id}" type="${/password/i.test(key) ? 'password' : /email/i.test(key) ? 'email' : 'text'}" autocomplete="off" data-path="${esc(JSON.stringify(path))}" value="${esc(value)}">`;
+      input = `<input id="${id}" type="${/password|secretkey|webhooksecret/i.test(key) ? 'password' : /email/i.test(key) ? 'email' : 'text'}" autocomplete="off" data-path="${esc(JSON.stringify(path))}" value="${esc(value)}">`;
+      if (isImageUrl(key)) input = `<div class="url-upload">${input}${uploadBtn(id)}</div>${previewImg(value)}`;
     }
     return `<div class="field"><label for="${id}">${esc(labelFor(key))}</label>${input}${help}</div>`;
   }
@@ -625,6 +763,13 @@ async function renderSettings() {
       if (typeof template[key] === 'boolean') return `<input type="checkbox" data-path="${dp}" ${val ? 'checked' : ''}>`;
       if (typeof template[key] === 'number') return `<input type="number" step="any" data-path="${dp}" value="${val}" style="width:84px">`;
       if (/description|colors|text|answer|question/i.test(key)) return `<textarea rows="2" data-path="${dp}">${esc(val)}</textarea>`;
+      if (isImageUrl(key)) {
+        const cid = `c-${[...rowPath, key].join('-').replace(/\W/g, '-')}`;
+        return `<div class="url-upload">${previewImg(val)}<input id="${cid}" data-path="${dp}" value="${esc(val)}" style="min-width:180px">${uploadBtn(cid)}</div>`;
+      }
+      const sel = SELECTS[`${p}.${key}`];
+      if (sel) return `<select data-path="${dp}">${sel.map(([x, l]) => `<option value="${x}" ${x === val ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+      if (key === 'startsOn' || key === 'endsOn') return `<input type="date" data-path="${dp}" value="${esc(val)}">`;
       if (key === 'icon') return `<input data-path="${dp}" value="${esc(val)}" style="width:64px;text-align:center;font-size:1.2rem">`;
       return `<input data-path="${dp}" value="${esc(val)}" style="${key === 'id' ? 'width:110px' : ''}">`;
     };
@@ -782,6 +927,25 @@ async function renderSettings() {
   });
 
   v.addEventListener('change', async (e) => {
+    const up = e.target.dataset.uploadFor;
+    if (up && e.target.files[0]) {
+      const btn = e.target.parentElement;
+      const fd = new FormData();
+      fd.append('images', e.target.files[0]);
+      btn.classList.add('busy');
+      try {
+        const j = await call('/api/admin/media', { method: 'POST', body: fd });
+        const input = $(`#${up}`);
+        input.value = j.urls[0];
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        draw();
+        flash($('#settings-msg'), 'Picture uploaded. Save settings to use it.');
+      } catch (err) {
+        flash($('#settings-msg'), err.message, 'error');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } finally { btn.classList.remove('busy'); }
+      return;
+    }
     if (e.target.id !== 'import' || !e.target.files[0]) return;
     try {
       const backup = JSON.parse(await e.target.files[0].text());

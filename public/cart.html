@@ -18,6 +18,11 @@
         <h2 style="font-size:1.35rem">Checkout</h2>
         <form id="form" novalidate>
           <div class="field"><label for="shipping">Delivery</label><select id="shipping"></select></div>
+          <div class="field hidden" id="discount-row">
+            <label for="discount">Discount code</label>
+            <div class="inline-input"><input id="discount" autocomplete="off" autocapitalize="characters" spellcheck="false"><button type="button" class="btn secondary" id="discount-apply">Apply</button></div>
+            <div id="discount-msg"></div>
+          </div>
           <div id="summary"></div>
           <hr style="border:0;border-top:1px solid var(--border);margin:16px 0">
           <div class="field"><label for="name">Name</label><input id="name" autocomplete="name" required></div>
@@ -26,6 +31,11 @@
           <div class="field" id="address-row"><label for="address">Shipping address</label><textarea id="address" rows="3" autocomplete="street-address"></textarea></div>
           <div class="field" id="notes-row"><label for="notes">Notes for us (optional)</label><textarea id="notes" rows="2" placeholder="Orientation, deadlines, anything else"></textarea></div>
           <label class="check field" id="terms-row"><input type="checkbox" id="terms"> <span>I accept the <a href="/terms" target="_blank">terms &amp; policies</a></span></label>
+          <fieldset class="field pay-choice hidden" id="pay-choice">
+            <legend>Payment</legend>
+            <label class="check"><input type="radio" name="pay" value="card" checked> <span>💳 Pay now by card</span></label>
+            <label class="check"><input type="radio" name="pay" value="later"> <span id="pay-later-label"></span></label>
+          </fieldset>
           <p class="muted" style="font-size:.9rem" id="payment-note"></p>
           <div id="form-error"></div>
           <button class="btn block big" id="place" type="submit">Place order</button>
@@ -43,7 +53,26 @@
       $('#phone-opt').classList.toggle('hidden', c.requirePhone);
       $('#notes-row').classList.toggle('hidden', !s.store.allowOrderNotes);
       $('#terms-row').classList.toggle('hidden', !c.termsCheckboxRequired);
-      $('#payment-note').textContent = c.paymentInstructions;
+      const p = s.payments;
+      const payMethod = () => (p.card ? (p.allowPayLater ? document.querySelector('input[name=pay]:checked').value : 'card') : 'later');
+      function updatePay() {
+        const card = payMethod() === 'card' && (!priced || priced.totals.total > 0);
+        $('#payment-note').textContent = card ? 'You\'ll pay securely on the next page, powered by Stripe. We never see your card number.' : c.paymentInstructions;
+        if ($('#place') && !$('#place').dataset.busy) $('#place').textContent = card ? p.payButtonText || 'Continue to payment' : 'Place order';
+      }
+      if (p.card && p.allowPayLater) {
+        $('#pay-choice').classList.remove('hidden');
+        $('#pay-later-label').textContent = p.payLaterLabel || 'Pay later';
+        document.querySelectorAll('input[name=pay]').forEach((r) => r.addEventListener('change', updatePay));
+      }
+      let discountCode = s.hasDiscounts ? localStorage.getItem('shop_discount') || '' : '';
+      if (s.hasDiscounts) {
+        $('#discount-row').classList.remove('hidden');
+        $('#discount').value = discountCode;
+        const apply = () => { discountCode = $('#discount').value.trim().toUpperCase(); $('#discount').value = discountCode; localStorage.setItem('shop_discount', discountCode); refresh(); };
+        $('#discount-apply').addEventListener('click', apply);
+        $('#discount').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); apply(); } });
+      }
       if (!c.enabled) {
         $('#form').innerHTML = '<p class="muted">Checkout is turned off right now. Please check back soon.</p>';
       }
@@ -74,7 +103,7 @@
           return;
         }
         try {
-          priced = await api('/api/cart/price', { method: 'POST', body: { items: cart, shippingId: shippingSel?.value } });
+          priced = await api('/api/cart/price', { method: 'POST', body: { items: cart, shippingId: shippingSel?.value, discountCode } });
         } catch (e) {
           $('#items').innerHTML = `<div class="notice error">${esc(e.message)}</div>`;
           return;
@@ -102,13 +131,19 @@
         const line = (k, v, cls = '') => `<div class="summary-line ${cls}"><span>${esc(k)}</span><span>${v}</span></div>`;
         $('#summary') && ($('#summary').innerHTML = [
           line('Subtotal', money(t.subtotal, s)),
+          t.discount ? line(`Discount (${t.discountCode})`, `−${money(t.discount, s)}`, 'discount') : '',
           t.minimumAdjustment ? line(`Minimum order (${money(s.pricing.minimumOrderTotal, s)})`, money(t.minimumAdjustment, s)) : '',
           line(t.shippingName, t.shipping ? money(t.shipping, s) : 'Free'),
           t.tax ? line(`Tax (${s.pricing.taxRatePercent}%)`, money(t.tax, s)) : '',
           line('Total', money(t.total, s), 'total'),
           s.shipping.freeShippingOver > 0 && t.shipping > 0 ? `<p class="muted" style="font-size:.85rem">Free shipping on orders over ${money(s.shipping.freeShippingOver, s)}.</p>` : '',
         ].join(''));
-        if ($('#place')) $('#place').disabled = priced.problems.length > 0;
+        if ($('#discount-msg')) {
+          $('#discount-msg').innerHTML = priced.discountError ? `<div class="notice error" style="margin-top:8px">${esc(priced.discountError)}</div>`
+            : t.discount ? `<p class="ok-text" style="margin:6px 0 0">✓ ${esc(t.discountCode)} applied</p>` : '';
+        }
+        if ($('#place')) $('#place').disabled = priced.problems.length > 0 || !!priced.discountError;
+        updatePay();
       }
 
       $('#items').addEventListener('change', (e) => {
@@ -134,7 +169,8 @@
         e.preventDefault();
         $('#form-error').innerHTML = '';
         $('#place').disabled = true;
-        $('#place').textContent = 'Placing order…';
+        $('#place').dataset.busy = '1';
+        $('#place').textContent = payMethod() === 'card' ? 'Opening the payment page…' : 'Placing order…';
         try {
           const res = await api('/api/orders', {
             method: 'POST',
@@ -144,9 +180,16 @@
               customer: { name: $('#name').value, email: $('#email').value, phone: $('#phone').value, address: $('#address').value },
               notes: $('#notes').value,
               acceptedTerms: $('#terms').checked,
+              discountCode,
+              payMethod: payMethod(),
             },
           });
           setCart([]);
+          localStorage.removeItem('shop_discount');
+          if (res.paymentUrl) {
+            location.href = res.paymentUrl;
+            return;
+          }
           $('main').innerHTML = `
             <div class="card thanks">
               <div class="big-icon">🎉</div>
@@ -154,12 +197,14 @@
               <p>${esc(res.message)}</p>
               <p class="price" style="font-size:1.4rem">Total: ${money(res.totals.total, s)}</p>
               <p class="muted">${esc(res.paymentInstructions)}</p>
-              <p style="margin-top:20px"><a class="btn" href="/">Back to the home page</a></p>
+              <p style="margin-top:20px;display:flex;gap:10px;justify-content:center;flex-wrap:wrap"><a class="btn" href="${esc(res.orderUrl)}">Track your order</a><a class="btn secondary" href="/">Back to the home page</a></p>
+              <p class="muted" style="font-size:.9rem">We also emailed you this link.</p>
             </div>`;
         } catch (err) {
           $('#form-error').innerHTML = `<div class="notice error">${esc(err.message)}</div>`;
           $('#place').disabled = false;
-          $('#place').textContent = 'Place order';
+          delete $('#place').dataset.busy;
+          updatePay();
         }
       });
 

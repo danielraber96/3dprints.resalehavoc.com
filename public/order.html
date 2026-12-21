@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Your order</title>
+  <meta name="robots" content="noindex">
+  <link rel="stylesheet" href="/css/site.css">
+</head>
+<body>
+  <main id="order"><p class="muted">Loading your order…</p></main>
+  <script type="module">
+    import { initPage, api, esc, money, setCart, $ } from '/js/common.js';
+
+    const s = await initPage('order');
+    const q = new URLSearchParams(location.search);
+    const id = q.get('o');
+    const t = q.get('t');
+    const fmtDate = (iso) => new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+
+    function paymentPill(o) {
+      const p = o.payment;
+      if (o.cancelled) return '<span class="status-pill bad">Cancelled</span>';
+      if (p.status === 'paid') return '<span class="status-pill good">Paid</span>';
+      if (p.status === 'refunded') return '<span class="status-pill">Refunded</span>';
+      if (p.status === 'unpaid') return '<span class="status-pill warn">Waiting for payment</span>';
+      if (p.status === 'due') return '<span class="status-pill warn">Payment due</span>';
+      return '';
+    }
+
+    function render(o) {
+      const tt = o.totals;
+      const line = (k, v, cls = '') => `<div class="summary-line ${cls}"><span>${esc(k)}</span><span>${v}</span></div>`;
+      const stepIdx = o.steps.indexOf(o.status);
+      const icon = o.cancelled ? '🛑' : o.payment.status === 'unpaid' ? '💳' : stepIdx >= o.steps.length - 1 ? '🎉' : '📦';
+      const headline = o.cancelled ? 'This order was cancelled'
+        : o.payment.status === 'unpaid' ? 'Almost done: your order is waiting for payment'
+        : `Thanks, ${esc(o.customer.name.split(' ')[0])}! Here's your order.`;
+      $('#order').innerHTML = `
+        ${q.get('canceled') && o.payment.status === 'unpaid' ? '<div class="notice info">The payment page was closed before paying. Your order is saved: you can pay below whenever you are ready.</div>' : ''}
+        ${q.get('session_id') && o.payment.status === 'paid' ? '<div class="notice ok">Payment received. Thank you! A confirmation is on its way to your inbox.</div>' : ''}
+        <div class="page-head order-status">
+          <div class="big-icon" aria-hidden="true">${icon}</div>
+          <div>
+            <h1 style="margin:0">${headline}</h1>
+            <p style="margin:4px 0 0">Order <strong>${esc(o.number)}</strong> · placed ${esc(fmtDate(o.createdAt))}</p>
+          </div>
+        </div>
+        <div class="order-layout">
+          <div style="display:grid;gap:22px">
+            <section class="card">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+                <h2 style="font-size:1.3rem;margin:0">Status: <span class="status-pill ${o.cancelled ? 'bad' : ''}">${esc(o.status)}</span></h2>
+                ${paymentPill(o)}
+              </div>
+              ${!o.cancelled && stepIdx >= 0 ? `<ol class="progress-steps" aria-label="Order progress">${o.steps.map((st, i) =>
+                `<li class="${i <= stepIdx ? 'done' : ''} ${i === stepIdx ? 'current' : ''}" ${i === stepIdx ? 'aria-current="step"' : ''}>${esc(st)}</li>`).join('')}</ol>` : ''}
+              ${o.canPay ? `<div class="notice info" style="margin-top:18px"><p style="margin:0 0 10px">We start printing as soon as your payment goes through.</p>
+                <button class="btn big" id="pay">💳 ${esc(s.payments.payButtonText || 'Pay now')} · ${money(tt.total, s)}</button><div id="pay-error"></div></div>` : ''}
+              ${o.paymentInstructions && !o.cancelled ? `<div class="notice info" style="margin-top:18px">${esc(o.paymentInstructions)}</div>` : ''}
+              ${o.tracking ? `<div class="notice ok" style="margin-top:18px">🚚 Shipped${o.tracking.carrier ? ` with ${esc(o.tracking.carrier)}` : ''}. Tracking number: <strong>${esc(o.tracking.number)}</strong>
+                ${o.tracking.url ? `<div style="margin-top:10px"><a class="btn small" href="${esc(o.tracking.url)}" target="_blank" rel="noopener">Track the package</a></div>` : ''}</div>` : ''}
+            </section>
+            <section class="card">
+              <h2 style="font-size:1.2rem">History</h2>
+              <ol class="timeline">${o.history.slice().reverse().map((h) =>
+                `<li><strong>${esc(h.status)}</strong>${h.note ? ` · <span class="muted">${esc(h.note)}</span>` : ''}<time datetime="${esc(h.at)}">${esc(fmtDate(h.at))}</time></li>`).join('')}</ol>
+            </section>
+          </div>
+          <aside class="card">
+            <h2 style="font-size:1.2rem">Items</h2>
+            ${o.items.map((i) => `<div class="order-line"><div><strong>${esc(i.title)}</strong>${i.quantity > 1 ? ` × ${i.quantity}` : ''}<div class="muted" style="font-size:.88rem">${esc(i.detail)}</div></div><div class="price">${money(i.lineTotal, s)}</div></div>`).join('')}
+            <div style="margin-top:12px">
+              ${line('Subtotal', money(tt.subtotal, s))}
+              ${tt.discount ? line(`Discount (${tt.discountCode})`, `−${money(tt.discount, s)}`, 'discount') : ''}
+              ${tt.minimumAdjustment ? line('Minimum order', money(tt.minimumAdjustment, s)) : ''}
+              ${line(tt.shippingName || 'Shipping', tt.shipping ? money(tt.shipping, s) : 'Free')}
+              ${tt.tax ? line('Tax', money(tt.tax, s)) : ''}
+              ${line('Total', money(tt.total, s), 'total')}
+              ${o.payment.refunded ? line('Refunded', money(o.payment.refunded, s)) : ''}
+            </div>
+            ${o.customer.address ? `<h3 style="font-size:1rem;margin:20px 0 4px">Shipping to</h3><p class="muted" style="white-space:pre-line;margin:0">${esc(o.customer.name)}\n${esc(o.customer.address)}</p>` : ''}
+            <p class="muted" style="font-size:.88rem;margin-top:20px">Questions? Reply to your confirmation email${s.general.contactEmail ? ` or write to <a href="mailto:${esc(s.general.contactEmail)}">${esc(s.general.contactEmail)}</a>` : ''}.</p>
+          </aside>
+        </div>`;
+      $('#pay')?.addEventListener('click', async (e) => {
+        e.target.disabled = true;
+        e.target.textContent = 'Opening the payment page…';
+        try {
+          const r = await api(`/api/orders/${encodeURIComponent(id)}/pay`, { method: 'POST', body: { t } });
+          if (r.paymentUrl) location.href = r.paymentUrl;
+          else load();
+        } catch (err) {
+          $('#pay-error').innerHTML = `<div class="notice error">${esc(err.message)}</div>`;
+          e.target.disabled = false;
+          e.target.textContent = 'Try again';
+        }
+      });
+    }
+
+    async function load() {
+      try {
+        const o = await api(`/api/orders/${encodeURIComponent(id)}?t=${encodeURIComponent(t || '')}`);
+        if (o.payment.status === 'paid' && q.get('session_id')) setCart([]);
+        render(o);
+      } catch (e) {
+        $('#order').innerHTML = `<div class="empty"><div class="big-icon">🔎</div><h2>We couldn't find that order</h2><p>${esc(e.message)}</p><p><a href="/">Back to the home page</a></p></div>`;
+      }
+    }
+    if (s) {
+      if (!id || !t) $('#order').innerHTML = '<div class="empty"><div class="big-icon">🔎</div><h2>Open the link from your order email</h2><p>Each order has its own private link. You can find it in the confirmation email we sent you.</p></div>';
+      else load();
+    }
+  </script>
+</body>
+</html>
