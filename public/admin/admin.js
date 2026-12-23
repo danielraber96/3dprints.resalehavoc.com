@@ -181,8 +181,8 @@ async function renderOrders() {
       <input id="o-search" type="search" placeholder="Search orders" style="max-width:240px">
       <select id="o-status" style="max-width:200px"><option value="">All statuses</option>${statuses.map((s) => `<option>${esc(s)}</option>`).join('')}</select>
       <a class="btn secondary small" href="/api/admin/orders.csv">Export CSV</a>
-      <button class="btn small" id="o-pirate" title="Paid orders that still have to ship and weren't exported yet, as a spreadsheet for Pirate Ship">📦 Pirate Ship export</button>
-      <label class="btn secondary small upload-btn" title="Upload the shipments spreadsheet from Pirate Ship to fill in tracking numbers">📥 Import tracking<input type="file" accept=".csv,text/csv" hidden id="o-track-file"></label>
+      <button class="btn small" id="o-pirate" title="Paid orders that still have to ship and were not exported yet, as a spreadsheet for Pirate Ship">Pirate Ship export</button>
+      <label class="btn secondary small upload-btn" title="Upload the shipments spreadsheet from Pirate Ship to fill in tracking numbers">Import tracking<input type="file" accept=".csv,text/csv" hidden id="o-track-file"></label>
     </div>
     <div id="o-import"></div>
     <div class="bulk-bar hidden" id="o-bulk">
@@ -314,97 +314,114 @@ async function renderOrders() {
     const c = o.customer;
     const t = o.totals;
     d.innerHTML = `
-      <div class="panel" style="margin-top:20px">
-        <div class="head"><h1 style="font-size:1.4rem">Order ${esc(o.number)}</h1>
-          <a class="btn secondary small" href="${esc(o.orderUrl)}" target="_blank" rel="noopener" title="The page your customer sees (the link from their email)">Customer's order page ↗</a>
-          <a class="btn secondary small" href="/api/admin/orders/${encodeURIComponent(o.id)}/document?type=slip" target="_blank" rel="noopener">Packing slip</a>
-          <a class="btn secondary small" href="/api/admin/orders/${encodeURIComponent(o.id)}/document?type=invoice" target="_blank" rel="noopener">Invoice</a>
-          ${o.items.some((i) => i.type !== 'giftcard') && c.address && t.shippingId !== 'pickup' ? `<button class="btn secondary small" id="od-pirate" title="${o.labelExportedAt ? `Exported ${esc(fmtDate(o.labelExportedAt))}` : 'Download this order for Pirate Ship'}">📦 Pirate Ship${o.labelExportedAt ? ' ✓' : ''}</button>` : ''}
-          <button class="btn danger small" id="od-delete">Delete order</button>
-        </div>
-        <div class="order-actions">
-          <div class="field" style="margin:0"><label for="od-status">Status</label>
-            <select id="od-status">${statuses.map((s) => `<option ${s === o.status ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>
-            <label class="check" style="margin-top:6px;font-size:.88rem" title="${emailsOn ? 'Sends an email when the new status is one of the statuses picked under Settings > Email notifications.' : 'Turn on emails under Settings > Email notifications.'}"><input type="checkbox" id="od-notify" ${emailsOn ? 'checked' : 'disabled'}> Email the customer about the new status</label>
+      <div class="drawer-backdrop" id="od-backdrop">
+        <div class="drawer-panel" role="dialog" aria-label="Order ${esc(o.number)}">
+          <div class="drawer-head">
+            <h1>Order ${esc(o.number)}</h1>
+            <a class="btn secondary small" href="${esc(o.orderUrl)}" target="_blank" rel="noopener" title="The page your customer sees (the link from their email)">Customer page ↗</a>
+            <a class="btn secondary small" href="/api/admin/orders/${encodeURIComponent(o.id)}/document?type=slip" target="_blank" rel="noopener">Packing slip</a>
+            <a class="btn secondary small" href="/api/admin/orders/${encodeURIComponent(o.id)}/document?type=invoice" target="_blank" rel="noopener">Invoice</a>
+            ${o.items.some((i) => i.type !== 'giftcard') && c.address && t.shippingId !== 'pickup' ? `<button class="btn secondary small" id="od-pirate" title="${o.labelExportedAt ? `Exported ${esc(fmtDate(o.labelExportedAt))}` : 'Download this order for Pirate Ship'}">Pirate Ship${o.labelExportedAt ? ' ✓' : ''}</button>` : ''}
+            <button class="btn danger small" id="od-delete">Delete</button>
+            <button class="drawer-close" id="od-close" type="button" aria-label="Close order details">×</button>
           </div>
-          <div class="field" style="margin:0"><label for="od-carrier">Shipping carrier</label>
-            <select id="od-carrier"><option value="">None</option>${carriers.map((c) => `<option ${c.name === o.tracking.carrier ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></div>
-          <div class="field" style="margin:0"><label for="od-tracking">Tracking number</label>
-            <input id="od-tracking" value="${esc(o.tracking.number)}" autocomplete="off">
-            ${o.tracking.url ? `<a href="${esc(o.tracking.url)}" target="_blank" rel="noopener" style="font-size:.88rem">Track ↗</a>` : ''}</div>
-        </div>
-        <div class="pay-box">
-          <h2 style="margin:0">Payment ${payBadge(o)}</h2>
-          <div class="kv" style="margin-top:8px">
-            <div>Method</div><div>${o.payment.method === 'card' ? 'Card (Stripe)' : o.payment.method === 'giftcard' ? 'Gift card' : o.payment.method === 'none' ? 'Nothing to pay' : 'Pay later (invoice, cash…)'}</div>
-            ${o.payment.amount ? `<div>Paid</div><div>${fmtMoney(o.payment.amount)}${o.payment.paidAt ? ` on ${fmtDate(o.payment.paidAt)}` : ''}</div>` : ''}
-            ${o.payment.refunded ? `<div>Refunded</div><div>${fmtMoney(o.payment.refunded)}</div>` : ''}
-          </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-top:10px">
-            ${o.stripeUrl ? `<a class="btn secondary small" href="${esc(o.stripeUrl)}" target="_blank" rel="noopener">View in Stripe ↗</a>` : ''}
-            ${o.payment.method === 'card' && o.payment.status === 'paid' ? `<div class="field" style="margin:0"><label for="od-refund-amt">Refund amount</label><input id="od-refund-amt" type="number" step="0.01" min="0.01" placeholder="${(o.payment.amount - (o.payment.refunded || 0)).toFixed(2)} (all)" style="width:150px"></div><button class="btn secondary small" id="od-refund">Refund</button>` : ''}
-            ${o.payment.method === 'invoice' && o.payment.status === 'due' ? '<button class="btn secondary small" id="od-mark-paid">Mark as paid</button>' : ''}
-            ${o.payment.method === 'invoice' && o.payment.status === 'paid' ? '<button class="btn secondary small" id="od-mark-due">Mark as not paid</button>' : ''}
-          </div>
-          <div id="od-pay-msg"></div>
-        </div>
-        <div class="row" style="align-items:start">
-          <div>
-            <h2>Customer</h2>
-            <div class="kv">
-              <div>Name</div><div>${esc(c.name)}</div>
-              <div>Email</div><div><a href="mailto:${esc(c.email)}?subject=${encodeURIComponent(`Order ${o.number}`)}">${esc(c.email)}</a></div>
-              ${c.phone ? `<div>Phone</div><div>${esc(c.phone)}</div>` : ''}
-              <div>Account</div><div>${o.customerId ? '👤 Has an account' : '<span class="muted">Guest</span>'}</div>
-              ${o.shipBy ? `<div>Ships by</div><div>${new Date(`${o.shipBy}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })} <span class="muted">(promised when ordered)</span></div>` : ''}
-              ${c.address ? `<div>Address</div><div style="white-space:pre-line">${esc(c.address)}</div>` : ''}
-              <div>Delivery</div><div>${esc(t.shippingName)}</div>
-              <div>Placed</div><div>${fmtDate(o.createdAt)}</div>
+          <div class="order-actions">
+            <div class="field" style="margin:0"><label for="od-status">Status</label>
+              <select id="od-status">${statuses.map((s) => `<option ${s === o.status ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>
+              <label class="check" style="margin-top:8px;font-size:.84rem" title="${emailsOn ? 'Sends an email when the new status is one of the statuses picked under Settings > Email notifications.' : 'Turn on emails under Settings > Email notifications.'}"><input type="checkbox" id="od-notify" ${emailsOn ? 'checked' : 'disabled'}> Email customer</label>
             </div>
-            ${o.notes ? `<h2 style="margin-top:16px">Customer notes</h2><p style="white-space:pre-line">${esc(o.notes)}</p>` : ''}
+            <div class="field" style="margin:0"><label for="od-carrier">Shipping carrier</label>
+              <select id="od-carrier"><option value="">None</option>${carriers.map((c) => `<option ${c.name === o.tracking.carrier ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></div>
+            <div class="field" style="margin:0"><label for="od-tracking">Tracking number</label>
+              <input id="od-tracking" class="mono" value="${esc(o.tracking.number)}" autocomplete="off">
+              ${o.tracking.url ? `<a href="${esc(o.tracking.url)}" target="_blank" rel="noopener" style="font-size:.82rem;display:inline-block;margin-top:4px">Track ↗</a>` : ''}</div>
           </div>
-          <div>
-            <h2>Totals</h2>
-            <div class="kv">
-              <div>Subtotal</div><div>${fmtMoney(t.subtotal)}</div>
-              ${t.discount ? `<div>Discount (${esc(t.discountCode)})</div><div>−${fmtMoney(t.discount)}</div>` : ''}
-              ${t.giftCard ? `<div>Gift card (${esc(t.giftCardCode)})</div><div>−${fmtMoney(t.giftCard)}</div>` : ''}
-              ${t.minimumAdjustment ? `<div>Minimum order adj.</div><div>${fmtMoney(t.minimumAdjustment)}</div>` : ''}
-              <div>Shipping</div><div>${fmtMoney(t.shipping)}</div>
-              ${t.tax ? `<div>Tax</div><div>${fmtMoney(t.tax)}</div>` : ''}
-              <div><strong>Total</strong></div><div><strong>${fmtMoney(t.total)}</strong></div>
+          <div class="pay-box">
+            <h2>Payment ${payBadge(o)}</h2>
+            <div class="kv" style="margin-top:8px">
+              <div>Method</div><div>${o.payment.method === 'card' ? 'Card (Stripe)' : o.payment.method === 'giftcard' ? 'Gift card' : o.payment.method === 'none' ? 'Nothing to pay' : 'Pay later (invoice, cash…)'}</div>
+              ${o.payment.amount ? `<div>Paid</div><div class="mono">${fmtMoney(o.payment.amount)}${o.payment.paidAt ? ` on ${fmtDate(o.payment.paidAt)}` : ''}</div>` : ''}
+              ${o.payment.refunded ? `<div>Refunded</div><div class="mono">${fmtMoney(o.payment.refunded)}</div>` : ''}
             </div>
-            <h2 style="margin-top:16px">History</h2>
-            ${o.history.map((h) => `<div class="muted" style="font-size:.9rem">${fmtDate(h.at)}: ${esc(h.status)}${h.note ? ` · ${esc(h.note)}` : ''}${h.emailed ? ' · ✉️ emailed' : ''}</div>`).join('')}
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-top:10px">
+              ${o.stripeUrl ? `<a class="btn secondary small" href="${esc(o.stripeUrl)}" target="_blank" rel="noopener">View in Stripe ↗</a>` : ''}
+              ${o.payment.method === 'card' && o.payment.status === 'paid' ? `<div class="field" style="margin:0"><label for="od-refund-amt">Refund amount</label><input id="od-refund-amt" type="number" step="0.01" min="0.01" placeholder="${(o.payment.amount - (o.payment.refunded || 0)).toFixed(2)} (all)" style="width:150px"></div><button class="btn secondary small" id="od-refund">Refund</button>` : ''}
+              ${o.payment.method === 'invoice' && o.payment.status === 'due' ? '<button class="btn secondary small" id="od-mark-paid">Mark as paid</button>' : ''}
+              ${o.payment.method === 'invoice' && o.payment.status === 'paid' ? '<button class="btn secondary small" id="od-mark-due">Mark as not paid</button>' : ''}
+            </div>
+            <div id="od-pay-msg"></div>
           </div>
+          <div class="panel">
+            <div class="row" style="align-items:start">
+              <div>
+                <h2>Customer</h2>
+                <div class="kv">
+                  <div>Name</div><div>${esc(c.name)}</div>
+                  <div>Email</div><div><a href="mailto:${esc(c.email)}?subject=${encodeURIComponent(`Order ${o.number}`)}">${esc(c.email)}</a></div>
+                  ${c.phone ? `<div>Phone</div><div>${esc(c.phone)}</div>` : ''}
+                  <div>Account</div><div>${o.customerId ? 'Registered account' : '<span class="muted">Guest</span>'}</div>
+                  ${o.shipBy ? `<div>Ships by</div><div>${new Date(`${o.shipBy}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}</div>` : ''}
+                  ${c.address ? `<div>Address</div><div style="white-space:pre-line">${esc(c.address)}</div>` : ''}
+                  <div>Delivery</div><div>${esc(t.shippingName)}</div>
+                  <div>Placed</div><div>${fmtDate(o.createdAt)}</div>
+                </div>
+                ${o.notes ? `<h2 style="margin-top:16px">Customer notes</h2><p style="white-space:pre-line;font-size:.9rem">${esc(o.notes)}</p>` : ''}
+              </div>
+              <div>
+                <h2>Totals</h2>
+                <div class="kv">
+                  <div>Subtotal</div><div class="mono">${fmtMoney(t.subtotal)}</div>
+                  ${t.discount ? `<div>Discount (${esc(t.discountCode)})</div><div class="mono">−${fmtMoney(t.discount)}</div>` : ''}
+                  ${t.giftCard ? `<div>Gift card (${esc(t.giftCardCode)})</div><div class="mono">−${fmtMoney(t.giftCard)}</div>` : ''}
+                  ${t.minimumAdjustment ? `<div>Minimum order adj.</div><div class="mono">${fmtMoney(t.minimumAdjustment)}</div>` : ''}
+                  <div>Shipping</div><div class="mono">${fmtMoney(t.shipping)}</div>
+                  ${t.tax ? `<div>Tax</div><div class="mono">${fmtMoney(t.tax)}</div>` : ''}
+                  <div><strong>Total</strong></div><div class="mono"><strong>${fmtMoney(t.total)}</strong></div>
+                </div>
+                <h2 style="margin-top:16px">History</h2>
+                ${o.history.map((h) => `<div class="muted" style="font-size:.82rem;margin-bottom:3px"><span class="mono">${fmtDate(h.at)}</span>: ${esc(h.status)}${h.note ? ` · ${esc(h.note)}` : ''}${h.emailed ? ' · emailed' : ''}</div>`).join('')}
+              </div>
+            </div>
+          </div>
+          <h2 style="margin:18px 0 10px;font-size:1.05rem">Items &amp; print files</h2>
+          <div class="wrap-x"><table class="list"><thead><tr><th>Item</th><th>Details</th><th>Qty</th><th>Total</th><th>Files</th></tr></thead><tbody>
+            ${o.items.map((i, n) => i.type === 'giftcard' ? `
+              <tr><td><strong>${esc(i.recipientName ? `Gift card for ${i.recipientName}` : 'Gift card')}</strong><div class="muted" style="font-size:.82rem">${fmtMoney(i.amount)} each</div></td>
+                <td style="font-size:.85rem">${esc(i.recipientEmail || o.customer.email)}${i.message ? `<div class="muted">“${esc(i.message)}”</div>` : ''}</td>
+                <td class="mono">${i.quantity}</td><td class="mono">${fmtMoney(i.lineTotal)}</td>
+                <td>${i.codes?.length ? i.codes.map((c) => `<code>${esc(c)}</code>`).join('<br>') : '<span class="muted" style="font-size:.82rem">Made when paid</span>'}</td></tr>` : i.type === 'keychain' ? `
+              <tr><td><strong>Keychain: "${esc(i.text)}"</strong>${i.printed ? ' <span class="badge pay ok">Printed</span>' : ''}${i.stlFile ? ' <span class="badge pay ok">STL ready</span>' : ''}<div class="muted" style="font-size:.82rem">Custom keychain</div></td>
+                <td style="font-size:.84rem">${esc([i.sizeName, i.fontName, i.shapeName, `${i.baseColor} base`, `${i.textColor} letters`].filter(Boolean).join(' · '))}${i.dims?.maxLengthMm ? `<div class="muted mono">Fits ${esc(String(i.dims.maxLengthMm))} × ${esc(String(i.dims.maxHeightMm))} mm${i.letterHeightMm ? `, letters ${esc(String(i.letterHeightMm))} mm` : ''}</div>`
+                    : i.dims ? `<div class="muted mono">${esc(String(i.dims.letterHeightMm))} mm letters</div>` : ''}
+                  <div class="muted mono">${fmtMoney(i.unitPrice)} each</div></td>
+                <td class="mono">${i.quantity}</td><td class="mono">${fmtMoney(i.lineTotal)}</td>
+                <td><div class="kc-dl-row">
+                  <a class="btn small" href="/api/admin/orders/${encodeURIComponent(o.id)}/keychain/${n}?format=stl" title="Combined printable STL file">Download STL</a>
+                  <a class="btn secondary small" href="/api/admin/orders/${encodeURIComponent(o.id)}/keychain/${n}?format=3mf" title="Base and letters as two parts for multi-color slicers">3MF</a>
+                  <a class="btn secondary small" href="/api/admin/orders/${encodeURIComponent(o.id)}/keychain/${n}?format=base">Base STL</a>
+                  <a class="btn secondary small" href="/api/admin/orders/${encodeURIComponent(o.id)}/keychain/${n}?format=letters">Letters STL</a>
+                </div></td></tr>` : i.type === 'custom' ? `
+              <tr><td><strong class="mono">${esc(i.fileName)}</strong><div class="muted" style="font-size:.82rem">Custom print</div></td>
+                <td style="font-size:.84rem">${esc([i.options.materialName, i.options.color, i.options.infillLabel, i.options.layerLabel, i.options.finishName, i.options.supports && 'supports', i.options.rush && 'RUSH'].filter(Boolean).join(' · '))}
+                  <div class="muted mono">~${i.estimate.grams} g · ~${i.estimate.hours} h each · ${fmtMoney(i.breakdown.unitPrice)} each</div></td>
+                <td class="mono">${i.quantity}</td><td class="mono">${fmtMoney(i.lineTotal)}</td>
+                <td>${i.fileDeleted ? '<span class="muted" style="font-size:.82rem" title="Deleted automatically, as set in Settings › Quoting">File deleted</span>' : `<a class="btn secondary small" href="/api/admin/uploads/${encodeURIComponent(i.uploadId)}/download">Download</a>`}</td></tr>` : `
+              <tr><td><strong>${esc(i.name)}</strong><div class="muted" style="font-size:.82rem">Store item</div></td>
+                <td>${esc(i.color)}</td><td class="mono">${i.quantity}</td><td class="mono">${fmtMoney(i.lineTotal)}</td><td></td></tr>`).join('')}
+          </tbody></table></div>
+          <div class="field" style="margin-top:18px"><label for="od-notes">Private notes (only you see these)</label><textarea id="od-notes" rows="3">${esc(o.adminNotes)}</textarea></div>
+          <button class="btn" id="od-save">Save order</button> <span id="od-msg" style="margin-left:8px;font-size:.88rem"></span>
         </div>
-        <h2 style="margin-top:20px">Items</h2>
-        <div class="wrap-x"><table class="list"><thead><tr><th>Item</th><th>Details</th><th>Qty</th><th>Line total</th><th></th></tr></thead><tbody>
-          ${o.items.map((i, n) => i.type === 'giftcard' ? `
-            <tr><td><strong>🎁 ${esc(i.recipientName ? `Gift card for ${i.recipientName}` : 'Gift card')}</strong><div class="muted" style="font-size:.85rem">${fmtMoney(i.amount)} each</div></td>
-              <td style="font-size:.88rem">${esc(i.recipientEmail || o.customer.email)}${i.message ? `<div class="muted">“${esc(i.message)}”</div>` : ''}</td>
-              <td>${i.quantity}</td><td>${fmtMoney(i.lineTotal)}</td>
-              <td>${i.codes?.length ? i.codes.map((c) => `<code>${esc(c)}</code>`).join('<br>') : '<span class="muted" style="font-size:.85rem">Code is made when paid</span>'}</td></tr>` : i.type === 'keychain' ? `
-            <tr><td><strong>Keychain: "${esc(i.text)}"</strong>${i.printed ? ' <span class="badge pay ok">Printed</span>' : ''}<div class="muted" style="font-size:.85rem">Custom keychain</div></td>
-              <td style="font-size:.88rem">${esc([i.sizeName, i.fontName, i.shapeName, `${i.baseColor} base`, `${i.textColor} letters`].filter(Boolean).join(' · '))}${i.dims?.maxLengthMm ? `<div class="muted">Fits ${esc(String(i.dims.maxLengthMm))} × ${esc(String(i.dims.maxHeightMm))} mm${i.letterHeightMm ? `, letters ${esc(String(i.letterHeightMm))} mm tall` : ''}</div>`
-                  : i.dims ? `<div class="muted">${esc(String(i.dims.letterHeightMm))} mm letters, up to ${esc(String(i.dims.maxTextWidthMm))} mm wide</div>` : ''}
-                <div class="muted">${fmtMoney(i.unitPrice)} each</div></td>
-              <td>${i.quantity}</td><td>${fmtMoney(i.lineTotal)}</td>
-              <td style="white-space:nowrap"><a class="btn secondary small" href="/api/admin/orders/${encodeURIComponent(o.id)}/keychain/${n}?format=3mf" title="Base and letters as two parts, so each can get its own filament">Download 3MF</a>
-                <a class="btn secondary small" href="/api/admin/orders/${encodeURIComponent(o.id)}/keychain/${n}?format=base">Base STL</a>
-                <a class="btn secondary small" href="/api/admin/orders/${encodeURIComponent(o.id)}/keychain/${n}?format=letters">Letters STL</a></td></tr>` : i.type === 'custom' ? `
-            <tr><td><strong>${esc(i.fileName)}</strong><div class="muted" style="font-size:.85rem">Custom print</div></td>
-              <td style="font-size:.88rem">${esc([i.options.materialName, i.options.color, i.options.infillLabel, i.options.layerLabel, i.options.finishName, i.options.supports && 'supports', i.options.rush && 'RUSH'].filter(Boolean).join(' · '))}
-                <div class="muted">~${i.estimate.grams} g · ~${i.estimate.hours} h each · ${fmtMoney(i.breakdown.unitPrice)} each</div></td>
-              <td>${i.quantity}</td><td>${fmtMoney(i.lineTotal)}</td>
-              <td>${i.fileDeleted ? '<span class="muted" style="font-size:.85rem" title="Deleted automatically, as set in Settings › Quoting">File deleted</span>' : `<a class="btn secondary small" href="/api/admin/uploads/${encodeURIComponent(i.uploadId)}/download">Download file</a>`}</td></tr>` : `
-            <tr><td><strong>${esc(i.name)}</strong><div class="muted" style="font-size:.85rem">Store item</div></td>
-              <td>${esc(i.color)}</td><td>${i.quantity}</td><td>${fmtMoney(i.lineTotal)}</td><td></td></tr>`).join('')}
-        </tbody></table></div>
-        <div class="field" style="margin-top:16px"><label for="od-notes">Private notes (only you see these)</label><textarea id="od-notes" rows="3">${esc(o.adminNotes)}</textarea></div>
-        <button class="btn" id="od-save">Save</button> <span id="od-msg"></span>
       </div>`;
-    d.scrollIntoView({ behavior: 'smooth' });
+
+    const closeDrawer = () => {
+      d.innerHTML = '';
+      document.removeEventListener('keydown', onEsc);
+    };
+    const onEsc = (e) => { if (e.key === 'Escape') closeDrawer(); };
+    document.addEventListener('keydown', onEsc);
+    $('#od-close').addEventListener('click', closeDrawer);
+    $('#od-backdrop').addEventListener('click', (e) => { if (e.target.id === 'od-backdrop') closeDrawer(); });
 
     $('#od-save').addEventListener('click', async () => {
       try {
@@ -432,7 +449,7 @@ async function renderOrders() {
       const raw = $('#od-refund-amt').value;
       const left = o.payment.amount - (o.payment.refunded || 0);
       const amount = raw === '' ? left : Number(raw);
-      if (!confirm(`Refund ${fmtMoney(amount)} to the customer's card? This can't be undone.`)) return;
+      if (!confirm(`Refund ${fmtMoney(amount)} to the customer's card? This cannot be undone.`)) return;
       try {
         Object.assign(o, await call(`/api/admin/orders/${o.id}/refund`, { method: 'POST', body: raw === '' ? {} : { amount } }));
         rows();
@@ -443,14 +460,14 @@ async function renderOrders() {
     $('#od-pirate')?.addEventListener('click', async () => {
       if (await pirateShip(o.id)) {
         o.labelExportedAt = new Date().toISOString();
-        $('#od-pirate').textContent = '📦 Pirate Ship ✓';
+        $('#od-pirate').textContent = 'Pirate Ship ✓';
       }
     });
     $('#od-delete').addEventListener('click', async () => {
-      if (!confirm(`Delete order ${o.number}? This can't be undone.`)) return;
+      if (!confirm(`Delete order ${o.number}? This cannot be undone.`)) return;
       await call(`/api/admin/orders/${o.id}`, { method: 'DELETE' });
       orders.splice(orders.indexOf(o), 1);
-      d.innerHTML = '';
+      closeDrawer();
       rows();
     });
   }
@@ -561,7 +578,7 @@ async function renderQueue() {
           <td>${r.quantity}</td>
           <td style="white-space:nowrap">${r.grams ? `${r.grams} g` : ''}${r.hours ? `<div class="muted" style="font-size:.85rem">${r.hours} h</div>` : ''}</td>
           <td style="white-space:nowrap">${r.dueBy ? new Date(r.dueBy).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : ''}</td>
-          <td>${r.file ? `<a class="btn secondary small" href="${esc(r.file)}">File</a>` : ''}</td></tr>`).join('') : `<tr><td colspan="8" class="muted">${rows.length ? 'Everything is printed. 🎉' : 'Nothing to print right now.'}</td></tr>`}
+          <td style="white-space:nowrap">${r.file ? `<a class="btn ${r.type === 'keychain' ? '' : 'secondary '}small" href="${esc(r.file)}">${r.type === 'keychain' ? 'STL' : 'File'}</a>` : ''}${r.file3mf ? ` <a class="btn secondary small" href="${esc(r.file3mf)}">3MF</a>` : ''}</td></tr>`).join('') : `<tr><td colspan="8" class="muted">${rows.length ? 'Everything is printed.' : 'Nothing to print right now.'}</td></tr>`}
       </tbody></table></div>`;
     $('#q-hide').addEventListener('change', (e) => { hideDone = e.target.checked; sessionStorage.setItem('q_hide', hideDone ? '1' : '0'); draw(); });
     v.querySelectorAll('input[data-o]').forEach((cb) => cb.addEventListener('change', async () => {
@@ -1181,7 +1198,7 @@ const SELECTS = {
   'discounts.type': [['percent', 'Percent off'], ['amount', 'Amount off']],
   'store.defaultSort': [['featured', 'Featured'], ['newest', 'Newest'], ['price-asc', 'Price: low to high'], ['price-desc', 'Price: high to low'], ['name', 'Name']],
 };
-const LABEL_FIXES = { mm: 'mm', mb: 'MB', gcm3: '(g/cm³)', kg: 'kg', cm2: 'cm²', mm3: 'mm³', url: 'URL', px: '(px)', css: 'CSS', smtp: 'SMTP', seo: 'SEO', id: 'ID', hero3d: 'hero 3D shape', xmm: 'X (mm)', ymm: 'Y (mm)', zmm: 'Z (mm)', sec: 'second', tpu: 'TPU', cta: 'call-to-action', faq: 'FAQ', og: 'link preview' };
+const LABEL_FIXES = { mm: 'mm', mb: 'MB', gcm3: '(g/cm³)', kg: 'kg', cm2: 'cm²', mm3: 'mm³', url: 'URL', px: '(px)', css: 'CSS', smtp: 'SMTP', seo: 'SEO', id: 'ID', hero3d: 'hero 3D shape', xmm: 'X (mm)', ymm: 'Y (mm)', zmm: 'Z (mm)', sec: 'second', tpu: 'TPU', cta: 'call-to-action', faq: 'FAQ', og: 'link preview', stl: 'STL', '3mf': '3MF' };
 
 function labelFor(key) {
   const words = key.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').split(' ');

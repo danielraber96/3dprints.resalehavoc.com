@@ -12,7 +12,7 @@
 <body>
   <main><p class="muted">Loading…</p></main>
   <script type="module">
-    import { initPage, api, esc, money, addToCart, toast, swatchColor, imgAttrs, sized, shipByDate, wireGalleries, $ } from '/js/common.js';
+    import { initPage, api, esc, money, addToCart, toast, swatchColor, imgAttrs, sized, shipByDate, wireGalleries, ICONS, $ } from '/js/common.js';
 
     const s = await initPage('shop');
     if (s) {
@@ -24,14 +24,14 @@
         const max = p.stock != null ? Math.min(p.stock, s.store.maxQuantityPerItem) : s.store.maxQuantityPerItem;
         const stars = (n) => `<span class="stars" role="img" aria-label="${n} out of 5 stars">${'★'.repeat(Math.round(n))}${'☆'.repeat(5 - Math.round(n))}</span>`;
         $('main').innerHTML = `
-          <p><a href="/#shop" style="font-weight:700;text-decoration:none">← Back to ${esc(s.store.title)}</a></p>
+          <p style="margin-bottom:20px"><a href="/#shop" style="font-weight:600;text-decoration:none;font-size:.9rem">← Back to ${esc(s.store.title)}</a></p>
           <div class="product-detail">
             <div class="gallery">
               ${p.model ? `<div class="view-toggle">
                 <button type="button" data-view="photos" class="${p.images?.length ? 'on' : ''}" ${p.images?.length ? '' : 'disabled'}>Photos</button>
                 <button type="button" data-view="3d" class="${p.images?.length ? '' : 'on'}">View in 3D</button>
               </div>` : ''}
-              <div class="main" id="photo-main">${p.images?.[0] ? `<img id="main-img" ${imgAttrs(p.images[0], 640)} alt="">` : '<div style="height:100%;display:grid;place-items:center;font-size:4rem">🖨️</div>'}</div>
+              <div class="main" id="photo-main">${p.images?.[0] ? `<img id="main-img" ${imgAttrs(p.images[0], 640)} alt="">` : `<div style="height:100%;display:grid;place-items:center;color:var(--muted)">${ICONS.box.replace('svg-ic', 'svg-ic xl')}</div>`}</div>
               ${p.model ? `<div class="viewer hidden" id="model-view" style="aspect-ratio:1">
                 <div class="loading" id="model-loading">Loading 3D view…</div>
                 <div class="tools"><button class="btn secondary small" id="mv-reset" type="button">Reset view</button><button class="btn secondary small" id="mv-spin" type="button">Spin</button></div>
@@ -45,9 +45,9 @@
                 ${p.featured ? '<span class="badge hot">Featured</span>' : ''}
                 ${p.compareAtPrice > p.price ? '<span class="badge hot">Sale</span>' : ''}
               </div>
-              <h1 style="margin-top:10px;font-size:clamp(1.8rem,3.6vw,2.6rem)">${esc(p.name)}</h1>
+              <h1 style="margin-top:10px;font-size:clamp(1.7rem,3.4vw,2.45rem)">${esc(p.name)}</h1>
               ${p.reviewCount ? `<a href="#reviews" class="rating-link">${stars(p.rating)} ${p.rating.toFixed(1)} · ${p.reviewCount} review${p.reviewCount === 1 ? '' : 's'}</a>` : ''}
-              <div class="price" style="font-size:1.8rem">${money(p.price, s)}${p.compareAtPrice > p.price ? `<s>${money(p.compareAtPrice, s)}</s>` : ''}</div>
+              <div class="price" style="font-size:1.65rem;margin-top:4px">${money(p.price, s)}${p.compareAtPrice > p.price ? `<s>${money(p.compareAtPrice, s)}</s>` : ''}</div>
               <p class="prose" style="margin-top:14px">${esc(p.description)}</p>
               <div class="stats">
                 ${p.material ? `<div class="stat"><div class="k">Material</div><div class="v">${esc(p.material)}</div></div>` : ''}
@@ -59,10 +59,10 @@
                   ${colors.length ? `<div class="field"><label>Color: <span id="color-name" style="color:var(--text)">${esc(colors[0])}</span></label><div class="swatches" id="colors">${colors.map((c, i) => `<button type="button" class="${i ? '' : 'on'}" data-c="${esc(c)}"><span class="sw" style="background:${esc(swatchColor(c))}"></span>${esc(c)}</button>`).join('')}</div></div>` : ''}
                   <div class="qty-row">
                     <div class="field"><label for="qty">Quantity</label><input id="qty" type="number" min="1" max="${max}" value="1"></div>
-                    <button class="btn big" id="add" style="flex:1">Add to cart</button>
+                    <button class="btn big" id="add" style="flex:1">${ICONS.cart}<span>Add to cart</span></button>
                   </div>
-                  <p class="muted" style="margin:12px 0 0;font-size:.92rem">📦 Order today, ships by <strong>${esc(shipByDate(s, s.pricing.standardTurnaroundDays))}</strong>${s.shipping.freeShippingOver > 0 ? ` · free shipping over ${money(s.shipping.freeShippingOver, s)}` : ''}</p>
-                </div>` : '<p class="notice info">This one is out of stock right now. Check back soon!</p>'}
+                  <p class="muted" style="margin:14px 0 0;font-size:.86rem;display:flex;align-items:center;gap:6px;flex-wrap:wrap">${ICONS.truck}<span>Order today, ships by <strong style="color:var(--text)">${esc(shipByDate(s, s.pricing.standardTurnaroundDays))}</strong>${s.shipping.freeShippingOver > 0 ? ` · free shipping over ${money(s.shipping.freeShippingOver, s)}` : ''}</span></p>
+                </div>` : '<p class="notice info">This item is out of stock right now. Check back soon.</p>'}
             </div>
           </div>
           ${p.reviewCount ? `<section class="section" id="reviews" style="padding-bottom:0"><div class="section-head"><h2>What customers say</h2><p>${stars(p.rating)} ${p.rating.toFixed(1)} out of 5, from ${p.reviewCount} verified buyer${p.reviewCount === 1 ? '' : 's'}</p></div>

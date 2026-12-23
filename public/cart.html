@@ -57,7 +57,7 @@
     </div>
   </main>
   <script type="module">
-    import { initPage, api, esc, money, getCart, setCart, imgAttrs, addressFieldsHtml, wireAddress, fmtDay, toast, $ } from '/js/common.js';
+    import { initPage, api, esc, money, getCart, setCart, imgAttrs, addressFieldsHtml, wireAddress, fmtDay, toast, ICONS, $ } from '/js/common.js';
 
     $('#address-row').innerHTML = addressFieldsHtml('Shipping address');
     const addr = wireAddress();
@@ -89,11 +89,10 @@
       else if (restored) toast('Welcome back! Your cart is ready.', 3000);
       const n = s.newsletter;
       if (n?.enabled && n.offerAtCheckout) {
-        $('#news-label').textContent = `Email me about new designs and deals (unsubscribe any time)`;
+        $('#news-label').textContent = 'Email me about new designs and deals (unsubscribe any time)';
         $('#news-row').classList.remove('hidden');
       }
-      if (s.cartReminders?.enabled) $('#privacy-note').textContent = '🔒 We only use your details for this order (and, if you don\'t finish, one reminder email).';
-      // Save the cart for one reminder email, once there's an email to send it to.
+      if (s.cartReminders?.enabled) $('#privacy-note').textContent = 'We only use your details for this order (and, if you do not finish, one reminder email).';
       let remembered = '';
       const remember = () => {
         const email = $('#email').value.trim();
@@ -109,13 +108,12 @@
       const payMethod = () => (p.card ? (p.allowPayLater ? (document.querySelector('input[name=pay]:checked')?.value ?? 'card') : 'card') : 'later');
       function updatePay() {
         const card = payMethod() === 'card' && (!priced || priced.totals.total > 0);
-        $('#payment-note').textContent = card ? 'You\'ll pay securely on the next page, powered by Stripe. We never see your card number.' : c.paymentInstructions;
+        $('#payment-note').textContent = card ? 'You will pay securely on the next page, powered by Stripe. We never see your card number.' : c.paymentInstructions;
         if ($('#place') && !$('#place').dataset.busy) $('#place').textContent = card ? p.payButtonText || 'Continue to payment' : 'Place order';
       }
       if (p.card && p.allowPayLater) {
         $('#pay-choice').classList.remove('hidden');
         $('#pay-later-label').textContent = p.payLaterLabel || 'Pay later';
-        // Tax can differ between card (Stripe Tax) and pay later, so re-price.
         document.querySelectorAll('input[name=pay]').forEach((r) => r.addEventListener('change', () => { updatePay(); refresh(); }));
       }
       let discountCode = s.hasDiscounts ? localStorage.getItem('shop_discount') || '' : '';
@@ -143,11 +141,10 @@
         accountReq.then((r) => {
           account = r.customer;
           if (account) {
-            // Fill in the saved details, leaving anything already typed.
             const fill = (id, v) => { if (v && !$(id).value) $(id).value = v; };
             fill('#name', account.name); fill('#email', account.email); fill('#phone', account.phone);
             if (account.shipTo && !addr.filled()) addr.set(account.shipTo);
-            $('#acct-signed').innerHTML = `👤 Logged in as <strong>${esc(account.email)}</strong>. This order will be saved to <a href="/account">your account</a>.`;
+            $('#acct-signed').innerHTML = `${ICONS.user} Logged in as <strong>${esc(account.email)}</strong>. This order will be saved to <a href="/account">your account</a>.`;
             $('#acct-signed').classList.remove('hidden');
           } else if (s.customers.offerAtCheckout) {
             $('#acct-box').classList.remove('hidden');
@@ -160,7 +157,6 @@
       }
 
       const shippingSel = c.enabled ? $('#shipping') : null;
-      // Prices follow the parcel's weight, so the list is redrawn with each cart change.
       function drawShipping(options, want) {
         if (!shippingSel) return;
         shippingSel.innerHTML = options.map((o) =>
@@ -170,7 +166,6 @@
       if (shippingSel) {
         drawShipping(s.shippingOptions, localStorage.getItem('shop_shipping'));
         const toggleAddress = () => {
-          // Gift cards alone go by email, so there is nothing to ship.
           const onlyGifts = getCart().length > 0 && getCart().every((i) => i.type === 'giftcard');
           $('#shipping-row').classList.toggle('hidden', onlyGifts);
           $('#address-row').classList.toggle('hidden', onlyGifts || shippingSel.value === 'pickup' || !c.requireShippingAddress);
@@ -192,7 +187,7 @@
         const cart = getCart();
         if (!cart.length) {
           $('.page-head p').textContent = '';
-          $('#layout').innerHTML = `<div class="empty" style="grid-column:1/-1"><div class="big-icon">🛒</div><h2>Your cart is empty</h2><p>${s.store.enabled ? '<a href="/">Browse the shop</a>' : ''}${s.store.enabled && s.quoting.enabled ? ' or ' : ''}${s.quoting.enabled ? '<a href="/quote">get an instant quote</a>' : ''}.</p></div>`;
+          $('#layout').innerHTML = `<div class="empty" style="grid-column:1/-1"><div class="big-icon">${ICONS.cart}</div><h2>Your cart is empty</h2><p>${s.store.enabled ? '<a href="/">Browse the shop</a>' : ''}${s.store.enabled && s.quoting.enabled ? ' or ' : ''}${s.quoting.enabled ? '<a href="/quote">get an instant quote</a>' : ''}.</p></div>`;
           return;
         }
         try {
@@ -205,18 +200,34 @@
         drawShipping(priced.shippingOptions, before);
         if (shippingSel && shippingSel.value !== before) return refresh();
         window.toggleAddress?.();
-        $('#items').innerHTML = priced.items.map((i, idx) => `
+
+        const t = priced.totals;
+        const freeThreshold = Number(s.shipping.freeShippingOver) || 0;
+        const physical = priced.items.some((i) => i.type !== 'giftcard');
+        const meterHtml = freeThreshold > 0 && physical ? (() => {
+          const left = Math.max(0, freeThreshold - t.subtotal);
+          const pct = Math.min(100, Math.round((t.subtotal / freeThreshold) * 100));
+          return `<div class="ship-meter ${left === 0 ? 'free' : ''}">
+            <div class="ship-meter-head">
+              <span>${left === 0 ? 'Free standard shipping unlocked' : `Add ${money(left, s)} more for free standard shipping`}</span>
+              <span class="mono muted">${money(Math.min(freeThreshold, t.subtotal), s)} / ${money(freeThreshold, s)}</span>
+            </div>
+            <div class="ship-meter-bar"><span style="width:${pct}%"></span></div>
+          </div>`;
+        })() : '';
+
+        $('#items').innerHTML = meterHtml + priced.items.map((i, idx) => `
           <div class="cart-item">
             ${i.type === 'product'
-              ? (i.image ? `<img class="thumb" ${imgAttrs(i.image, 160)} alt="">` : '<div class="thumb">🖨️</div>')
-              : i.type === 'keychain' ? '<div class="thumb">🔑</div>' : i.type === 'giftcard' ? '<div class="thumb">🎁</div>' : '<div class="thumb">🧊</div>'}
+              ? (i.image ? `<img class="thumb" ${imgAttrs(i.image, 160)} alt="">` : `<div class="thumb">${ICONS.box}</div>`)
+              : i.type === 'keychain' ? `<div class="thumb">${ICONS.key}</div>` : i.type === 'giftcard' ? `<div class="thumb">${ICONS.gift}</div>` : `<div class="thumb">${ICONS.cube}</div>`}
             <div>
               <div><strong>${esc(i.type === 'product' ? i.name : i.type === 'keychain' ? `Keychain: "${i.text}"` : i.type === 'giftcard' ? `${money(i.amount, s)} gift card${i.recipientName ? ` for ${i.recipientName}` : ''}` : i.fileName)}</strong></div>
-              <div class="muted" style="font-size:.9rem">${i.type === 'product' ? `${esc(i.color)}${i.color ? ' · ' : ''}${money(i.unitPrice, s)} each`
+              <div class="muted" style="font-size:.86rem">${i.type === 'product' ? `${esc(i.color)}${i.color ? ' · ' : ''}${money(i.unitPrice, s)} each`
                 : i.type === 'keychain' ? `${esc(i.sizeName || '')}${i.sizeName ? ' · ' : ''}${esc(i.fontName)} · ${esc(i.shapeName)} · ${esc(i.baseColor)} base, ${esc(i.textColor)} letters · ${money(i.unitPrice, s)} each`
                 : i.type === 'giftcard' ? `Emailed to ${esc(i.recipientEmail || 'you')}${i.fromName ? ` · from ${esc(i.fromName)}` : ''}`
                 : `Custom print · ${describe(i)}`}</div>
-              <div style="display:flex;gap:8px;align-items:center;margin-top:6px">
+              <div style="display:flex;gap:8px;align-items:center;margin-top:8px">
                 <input class="qty" type="number" min="1" value="${i.quantity}" data-idx="${idx}" aria-label="Quantity">
                 <button class="btn secondary small" data-remove="${idx}">Remove</button>
               </div>
@@ -225,7 +236,6 @@
           </div>`).join('');
         $('#problems').innerHTML = priced.problems.map((p) => `<div class="notice error">${esc(p)}</div>`).join('');
 
-        const t = priced.totals;
         const line = (k, v, cls = '') => `<div class="summary-line ${cls}"><span>${esc(k)}</span><span>${v}</span></div>`;
         $('#summary') && ($('#summary').innerHTML = [
           line('Subtotal', money(t.subtotal, s)),
@@ -235,16 +245,15 @@
           t.taxByStripe ? line('Tax', '<span class="muted">calculated at payment</span>') : t.tax ? line(`Tax (${s.pricing.taxRatePercent}%)`, money(t.tax, s)) : '',
           t.giftCard ? line(`Gift card (${t.giftCardCode})`, `−${money(t.giftCard, s)}`, 'discount') : '',
           line(t.taxByStripe ? 'Total before tax' : 'Total', money(t.total, s), 'total'),
-          priced.shipBy ? `<p class="muted ship-by" style="font-size:.9rem;margin:8px 0 0">📦 Ships by <strong>${esc(fmtDay(priced.shipBy))}</strong> if you order today</p>` : '',
-          s.shipping.freeShippingOver > 0 && t.shipping > 0 ? `<p class="muted" style="font-size:.85rem">Free shipping on orders over ${money(s.shipping.freeShippingOver, s)}.</p>` : '',
+          priced.shipBy ? `<p class="muted ship-by" style="font-size:.85rem;margin:10px 0 0;display:flex;align-items:center;gap:6px">${ICONS.truck}<span>Ships by <strong style="color:var(--text)">${esc(fmtDay(priced.shipBy))}</strong> if ordered today</span></p>` : '',
         ].join(''));
         if ($('#discount-msg')) {
           $('#discount-msg').innerHTML = priced.discountError ? `<div class="notice error" style="margin-top:8px">${esc(priced.discountError)}</div>`
-            : t.discount ? `<p class="ok-text" style="margin:6px 0 0">✓ ${esc(t.discountCode)} applied</p>` : '';
+            : t.discount ? `<p class="ok-text" style="margin:6px 0 0">Applied ${esc(t.discountCode)}</p>` : '';
         }
         if ($('#gift-msg')) {
           $('#gift-msg').innerHTML = priced.giftCardError ? `<div class="notice error" style="margin-top:8px">${esc(priced.giftCardError)}</div>`
-            : t.giftCard ? `<p class="ok-text" style="margin:6px 0 0">✓ ${money(t.giftCard, s)} used · ${money(Math.max(0, (t.giftCardBalance || 0) - t.giftCard), s)} left on the card</p>` : '';
+            : t.giftCard ? `<p class="ok-text" style="margin:6px 0 0">${money(t.giftCard, s)} used · ${money(Math.max(0, (t.giftCardBalance || 0) - t.giftCard), s)} remaining</p>` : '';
         }
         if ($('#place') && !$('#place').dataset.busy) $('#place').disabled = priced.problems.length > 0 || !!priced.discountError || !!priced.giftCardError;
         updatePay();

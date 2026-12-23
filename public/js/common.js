@@ -1,5 +1,5 @@
 // Shared by every public page: loads the shop settings, applies the theme,
-// draws the header and footer, and keeps the cart in localStorage.
+// draws the header and footer, exports crisp SVG icons, and keeps the cart in localStorage.
 
 export const $ = (sel, root = document) => root.querySelector(sel);
 
@@ -7,7 +7,27 @@ export function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 }
 
-// Only allow http(s) and site-relative links in places admins type URLs.
+// Uniform 1.8px-stroke inline SVGs used across storefront, account and checkout pages.
+export const ICONS = {
+  brand: '<svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>',
+  cube: '<svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>',
+  key: '<svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>',
+  gift: '<svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13"/><path d="M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7"/><path d="M7.5 8a2.5 2.5 0 0 1 0-5A4.8 8 0 0 1 12 8a4.8 8 0 0 1 4.5-5 2.5 2.5 0 0 1 0 5"/></svg>',
+  user: '<svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>',
+  cart: '<svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="21" r="1"/><circle cx="19" cy="21" r="1"/><path d="M2.05 2.05h2l2.66 12.42a2 2 0 0 0 2 1.58h9.78a2 2 0 0 0 1.95-1.57l1.65-7.43H5.12"/></svg>',
+  upload: '<svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>',
+  layers: '<svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>',
+  shield: '<svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>',
+  truck: '<svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 17h4V5H2v12h3"/><path d="M20 17h2v-3.34a4 4 0 0 0-1.17-2.83L19 9h-5v8h1"/><circle cx="7.5" cy="17.5" r="2.5"/><circle cx="17.5" cy="17.5" r="2.5"/></svg>',
+  box: '<svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>',
+  lock: '<svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>',
+  search: '<svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>',
+  printer: '<svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>',
+  check: '<svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>',
+  arrowRight: '<svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>',
+  wrench: '<svg class="svg-ic lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>',
+};
+
 // A smaller copy of an uploaded picture (made by the server as WebP).
 // Pictures from other websites are used as they are.
 export function sized(url, w) {
@@ -106,7 +126,7 @@ function updateCartCount() {
   el.classList.toggle('hidden', n === 0);
 }
 
-export function toast(msg, ms = 2500) {
+export function toast(msg, ms = 2600) {
   const t = document.createElement('div');
   t.className = 'toast';
   t.textContent = msg;
@@ -116,7 +136,6 @@ export function toast(msg, ms = 2500) {
 
 // ---------- layout ----------
 
-// Relative luminance of a #rrggbb color (0 = black, 1 = white).
 function luminance(hex) {
   const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || '').trim());
   if (!m) return 0.5;
@@ -128,17 +147,15 @@ function luminance(hex) {
   return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
 }
 
-// White or near-black, whichever reads better on the given color.
 function textOn(hex) {
   const L = luminance(hex);
-  return (1.05 / (L + 0.05)) >= ((L + 0.05) / 0.05) * 0.75 ? '#ffffff' : '#1d1917';
+  return (1.05 / (L + 0.05)) >= ((L + 0.05) / 0.05) * 0.75 ? '#ffffff' : '#161513';
 }
 
 export function isDarkColor(hex) {
   return luminance(hex) < 0.35;
 }
 
-// A CSS color for a material color name like "Dark Blue" or "Silk Gold".
 export function swatchColor(name) {
   const n = String(name || '').toLowerCase().trim();
   if (/clear|transparent|translucent/.test(n)) return 'linear-gradient(135deg,#e8f4ff,#b9d9f5)';
@@ -155,7 +172,6 @@ export function swatchColor(name) {
   return '#d9dde4';
 }
 
-// A color code from the settings, or the fallback if it is anything else.
 const hexOr = (c, fallback) => (/^#[0-9a-f]{3,8}$/i.test(String(c || '').trim()) ? String(c).trim() : fallback);
 
 export function applyTheme(s) {
@@ -205,14 +221,13 @@ function header(s, active) {
   const keychains = s.keychains?.enabled;
   const gifts = s.giftCards?.enabled;
   const items = [];
-  // Keychains and gift cards sit in a menu under the shop, next to the ready-made products.
   if (s.store.enabled && (keychains || gifts)) {
     items.push(`<div class="nav-group" id="nav-products">
       <button type="button" class="nav-group-btn ${['shop', 'keychain', 'giftcard'].includes(active) ? 'active' : ''}" aria-expanded="false" aria-haspopup="true" aria-controls="nav-products-menu">${esc(s.store.title)} <span class="caret" aria-hidden="true">▾</span></button>
       <div class="nav-menu" id="nav-products-menu">
-        <a href="/#shop" class="${active === 'shop' ? 'active' : ''}"><span aria-hidden="true">🖨️</span> ${esc(s.home.shopTitle || 'Ready-made prints')}</a>
-        ${keychains ? `<a href="/keychain" class="${active === 'keychain' ? 'active' : ''}"><span aria-hidden="true">🔑</span> ${esc(s.keychains.title)}</a>` : ''}
-        ${gifts ? `<a href="/gift-card" class="${active === 'giftcard' ? 'active' : ''}"><span aria-hidden="true">🎁</span> ${esc(s.giftCards.title)}</a>` : ''}
+        <a href="/#shop" class="${active === 'shop' ? 'active' : ''}">${ICONS.box} <span>${esc(s.home.shopTitle || 'Ready-made prints')}</span></a>
+        ${keychains ? `<a href="/keychain" class="${active === 'keychain' ? 'active' : ''}">${ICONS.key} <span>${esc(s.keychains.title)}</span></a>` : ''}
+        ${gifts ? `<a href="/gift-card" class="${active === 'giftcard' ? 'active' : ''}">${ICONS.gift} <span>${esc(s.giftCards.title)}</span></a>` : ''}
       </div>
     </div>`);
   } else if (s.store.enabled) {
@@ -222,16 +237,16 @@ function header(s, active) {
   }
   if (s.quoting.enabled) items.push(link('/quote', s.quoting.title, 'quote'));
   const logo = safeUrl(s.appearance.logoUrl);
-  const initial = esc((s.general.siteName || '?').trim().charAt(0).toUpperCase());
+  const host = (() => { try { return s.general.publicUrl ? new URL(s.general.publicUrl).host : ''; } catch { return ''; } })();
   return `
-    ${a.enabled ? `<div class="announcement" style="background:${hexOr(a.backgroundColor, 'var(--accent)')};color:${hexOr(a.textColor, 'var(--on-accent)')}">${esc(a.text)}</div>` : ''}
+    ${a.enabled ? `<div class="announcement" style="background:${hexOr(a.backgroundColor, 'var(--text)')};color:${hexOr(a.textColor, 'var(--bg)')}">${esc(a.text)}</div>` : ''}
     <header class="site-header"><div class="inner">
-      <a class="brand" href="/">${logo ? `<img ${imgAttrs(logo, 160)} alt="">` : `<span class="mark" aria-hidden="true">${initial}</span>`}<span>${esc(s.general.siteName)}</span></a>
+      <a class="brand" href="/">${logo ? `<img ${imgAttrs(logo, 160)} alt="">` : `<span class="mark" aria-hidden="true">${ICONS.brand}</span>`}<span><span>${esc(s.general.siteName)}</span>${host ? `<span class="brand-sub">${esc(host)}</span>` : ''}</span></a>
       <button class="nav-toggle" id="nav-toggle" aria-expanded="false" aria-controls="site-nav">Menu</button>
       <nav class="site-nav" id="site-nav">
         ${items.join('')}
-        ${s.customers?.accountsEnabled ? `<a href="/account" class="${active === 'account' ? 'active' : ''}"><span aria-hidden="true">👤</span> Account</a>` : ''}
-        <a href="/cart" class="cart-link ${active === 'cart' ? 'active' : ''}">🛒 Cart <span id="cart-count" class="cart-count hidden">0</span></a>
+        ${s.customers?.accountsEnabled ? `<a href="/account" class="${active === 'account' ? 'active' : ''}">${ICONS.user}<span>Account</span></a>` : ''}
+        <a href="/cart" class="cart-link ${active === 'cart' ? 'active' : ''}">${ICONS.cart}<span>Cart</span><span id="cart-count" class="cart-count hidden">0</span></a>
       </nav>
     </div></header>`;
 }
@@ -249,13 +264,23 @@ function footer(s) {
     g.businessAddress && `<li>${esc(g.businessAddress)}</li>`,
   ].filter(Boolean).join('');
   return `<footer class="site-footer"><div class="inner">
+    ${s.newsletter?.enabled ? `<div class="news-signup">
+      <div><h2>${esc(s.newsletter.title)}</h2><p>${esc(s.newsletter.text)}</p></div>
+      <form id="news-form" novalidate>
+        <label class="sr-only" for="news-email">Email address</label>
+        <input id="news-email" type="email" autocomplete="email" placeholder="you@example.com" required>
+        <input class="hp" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">
+        <button class="btn dark" type="submit">${esc(s.newsletter.buttonText || 'Sign up')}</button>
+        <div class="news-out" role="status"></div>
+      </form>
+    </div>` : ''}
     <div>
-      <h2>${esc(g.siteName)}</h2>
-      <p style="margin:0">${esc(s.appearance.footerText)}</p>
+      <h2 class="footer-brand">${esc(g.siteName)}</h2>
+      <p style="margin:0;max-width:36ch">${esc(s.appearance.footerText)}</p>
       ${social.length ? `<div class="socials">${social.map(([n, u]) => `<a href="${esc(safeUrl(u))}" target="_blank" rel="noopener">${n}</a>`).join('')}</div>` : ''}
     </div>
     <div>
-      <h2>Shop</h2>
+      <h2>Print Services</h2>
       <ul>
         ${s.store.enabled ? `<li><a href="/#shop">${esc(s.store.title)}</a></li>` : ''}
         ${s.quoting.enabled ? `<li><a href="/quote">${esc(s.quoting.title)}</a></li>` : ''}
@@ -265,29 +290,17 @@ function footer(s) {
       </ul>
     </div>
     <div>
-      <h2>Help</h2>
+      <h2>Customer &amp; Info</h2>
       <ul>
+        ${s.customers?.accountsEnabled ? '<li><a href="/account">Your account</a></li>' : ''}
         ${contact}
         <li><a href="/terms">Terms &amp; policies</a></li>
       </ul>
     </div>
-    ${s.newsletter?.enabled ? `<div class="news-signup">
-      <div><h2>${esc(s.newsletter.title)}</h2><p>${esc(s.newsletter.text)}</p></div>
-      <form id="news-form" novalidate>
-        <label class="sr-only" for="news-email">Email address</label>
-        <input id="news-email" type="email" autocomplete="email" placeholder="you@example.com" required>
-        <input class="hp" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">
-        <button class="btn" type="submit">${esc(s.newsletter.buttonText || 'Sign up')}</button>
-        <div class="news-out" role="status"></div>
-      </form>
-    </div>` : ''}
-    <div class="fine">© ${new Date().getFullYear()} ${esc(g.siteName)}</div>
+    <div class="fine"><span>© ${new Date().getFullYear()} ${esc(g.siteName)}</span><span class="mono">STL · OBJ · 3MF · Made to order</span></div>
   </div></footer>`;
 }
 
-// Call at the top of every public page. Resolves to the settings, or null if
-// the site is in maintenance mode (the page body is replaced).
-// A grid of photos that open larger when clicked.
 export function galleryHtml(items) {
   const ok = (items || []).filter((g) => safeUrl(g.imageUrl));
   if (!ok.length) return '';
@@ -320,14 +333,9 @@ export function reviewsHtml(reviews) {
   }).join('')}</div>`;
 }
 
-// waitFor: a request the page needs before it can draw itself (for example,
-// whether someone is logged in). The page stays hidden until it's back, for
-// at most 1.5 seconds, so its layout doesn't jump when the answer arrives.
 export async function initPage(active, { waitFor } = {}) {
   const s = await getSettings();
   if (waitFor) await Promise.race([Promise.resolve(waitFor).catch(() => {}), new Promise((r) => setTimeout(r, 1500))]);
-  // The page's own script fills in its text right after this returns; show
-  // the page (hidden by site.css until now) on the next frame.
   requestAnimationFrame(() => document.body.classList.add('ready'));
   applyTheme(s);
   applyPageExtras(s);
@@ -336,10 +344,9 @@ export async function initPage(active, { waitFor } = {}) {
   else document.body.insertAdjacentHTML('afterbegin', header(s, active));
   document.body.insertAdjacentHTML('beforeend', footer(s));
   updateCartCount();
-  // Back from the sign-up confirmation link.
   const sub = new URLSearchParams(location.search).get('subscribed');
   if (sub) {
-    setTimeout(() => toast(sub === '1' ? '🎉 You\'re on the list. Thanks for signing up!' : 'That confirmation link didn\'t work. Please sign up again.', 5000), 300);
+    setTimeout(() => toast(sub === '1' ? 'You are on the list. Thanks for signing up.' : 'That confirmation link did not work. Please sign up again.', 5000), 300);
     history.replaceState(null, '', location.pathname);
   }
   $('#news-form')?.addEventListener('submit', async (e) => {
@@ -352,8 +359,8 @@ export async function initPage(active, { waitFor } = {}) {
     try {
       const r = await api('/api/subscribe', { method: 'POST', body: { email, website: f.querySelector('.hp').value } });
       f.innerHTML = r.confirm
-        ? '<p class="ok-text" style="margin:0">✓ Almost done! Check your inbox and click the link to confirm.</p>'
-        : '<p class="ok-text" style="margin:0">✓ Thanks! You\'re on the list.</p>';
+        ? '<p class="ok-text" style="margin:0">Almost done — check your inbox and click the link to confirm.</p>'
+        : '<p class="ok-text" style="margin:0">Subscribed. Thanks for joining.</p>';
     } catch (err) {
       out.textContent = err.message;
       f.querySelector('button').disabled = false;
@@ -378,7 +385,7 @@ export async function initPage(active, { waitFor } = {}) {
   document.title = title ? `${title} · ${s.general.siteName}` : s.general.siteName;
   if (s.general.maintenanceMode) {
     $('main').className = '';
-    $('main').innerHTML = `<div class="maintenance"><div><div style="font-size:3rem">🛠️</div><h1>${esc(s.general.siteName)}</h1><p class="muted" style="font-size:1.15rem">${esc(s.general.maintenanceMessage)}</p></div></div>`;
+    $('main').innerHTML = `<div class="maintenance"><div><div class="empty" style="border-style:solid;max-width:460px"><div class="big-icon">${ICONS.wrench}</div><h1>${esc(s.general.siteName)}</h1><p class="muted" style="margin:0">${esc(s.general.maintenanceMessage)}</p></div></div></div>`;
     return null;
   }
   return s;
@@ -400,7 +407,6 @@ export function addressFieldsHtml(legend) {
   <div class="field"><label for="a-country">Country</label><input id="a-country" autocomplete="shipping country-name" value="United States"></div>`;
 }
 
-// Wires the fields from addressFieldsHtml(): { get(), set(parts) }.
 export function wireAddress() {
   $('#a-state').innerHTML = '<option value="">Choose…</option>' + Object.entries(US_STATES).map(([k, v]) => `<option value="${k}">${v}</option>`).join('');
   const isUS = () => /^(us|usa|u\.s\.a?\.?|united states( of america)?)?$/i.test($('#a-country').value.trim());

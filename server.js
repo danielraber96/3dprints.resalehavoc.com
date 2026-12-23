@@ -1174,8 +1174,75 @@ function markPaid(order, session, base) {
   issueGiftCards(order);
   store.save();
   orderAlert(order);
-  mailer.sendOrderEmails(s, order, { link: orderLink(base, order) }).catch((e) => console.error('Email failed:', e.message));
+  sendConfirmedOrderEmails(s, order, base);
   return true;
+}
+
+// Generate and save printable STL files for every keychain item on an order,
+// and build email attachments + admin download links.
+async function prepareKeychainFiles(s, order, base = '') {
+  const attachments = [];
+  const keychainLinks = [];
+  let savedAny = false;
+  for (let n = 0; n < order.items.length; n += 1) {
+    const item = order.items[n];
+    if (item.type !== 'keychain') continue;
+    const diskName = `${order.id}-${n}.stl`;
+    const diskPath = path.join(store.KEYCHAIN_DIR, diskName);
+    let stlBuf = null;
+    try {
+      if (fs.existsSync(diskPath)) {
+        stlBuf = fs.readFileSync(diskPath);
+      } else {
+        stlBuf = await keychain.makeStl(s.keychains, item, 'all');
+        fs.writeFileSync(diskPath, stlBuf);
+      }
+      if (item.stlFile !== diskName) {
+        item.stlFile = diskName;
+        item.stlName = keychain.fileName(item, 'stl');
+        savedAny = true;
+      }
+    } catch (e) {
+      console.error(`Keychain STL generation failed for ${order.number} item ${n}:`, e.message);
+    }
+    const prefix = `${order.number}-${n + 1}-`;
+    if (stlBuf && s.notifications.attachKeychainStl !== false) {
+      attachments.push({
+        filename: `${prefix}${keychain.fileName(item, 'stl')}`,
+        content: stlBuf,
+        contentType: 'model/stl',
+      });
+    }
+    if (s.notifications.attachKeychain3mf) {
+      try {
+        const mfBuf = await keychain.make3mf(s.keychains, item);
+        attachments.push({
+          filename: `${prefix}${keychain.fileName(item, '3mf')}`,
+          content: mfBuf,
+          contentType: 'application/vnd.ms-package.3dmanufacturing-3dmodel+xml',
+        });
+      } catch (e) {
+        console.error(`Keychain 3MF generation failed for ${order.number} item ${n}:`, e.message);
+      }
+    }
+    if (base) {
+      keychainLinks.push({
+        label: `Keychain "${item.text}" (×${item.quantity} · ${item.baseColor}/${item.textColor})`,
+        stlUrl: `${base}/api/admin/orders/${encodeURIComponent(order.id)}/keychain/${n}?format=stl`,
+        mfUrl: `${base}/api/admin/orders/${encodeURIComponent(order.id)}/keychain/${n}?format=3mf`,
+      });
+    }
+  }
+  if (savedAny) store.save();
+  return { attachments, keychainLinks };
+}
+
+function sendConfirmedOrderEmails(s, order, base) {
+  const link = orderLink(base, order);
+  const adminUrl = `${base}/admin/#orders`;
+  return prepareKeychainFiles(s, order, base)
+    .then(({ attachments, keychainLinks }) => mailer.sendOrderEmails(s, order, { link, adminUrl, attachments, keychainLinks }))
+    .catch((e) => console.error('Email failed:', e.message));
 }
 
 app.post(
@@ -1302,6 +1369,10 @@ app.post(
     const base = baseUrl(req);
     const link = orderLink(base, order);
 
+    if (order.items.some((i) => i.type === 'keychain')) {
+      await prepareKeychainFiles(s, order, base);
+    }
+
     if (card) {
       try {
         const session = await payments.createCheckout(s, order, { successUrl: `${link}&session_id={CHECKOUT_SESSION_ID}`, cancelUrl: `${link}&canceled=1` });
@@ -1320,7 +1391,7 @@ app.post(
     }
     if (order.payment.status === 'paid') issueGiftCards(order);
     orderAlert(order);
-    mailer.sendOrderEmails(s, order, { link }).catch((e) => console.error('Email failed:', e.message));
+    sendConfirmedOrderEmails(s, order, base);
     res.json({ number: order.number, orderUrl: link, totals, message: s.checkout.thankYouMessage, paymentInstructions: order.payment.status === 'due' ? s.checkout.paymentInstructions : '' });
   })
 );
@@ -2190,7 +2261,8 @@ app.get('/api/admin/queue', (req, res) => {
         material, color, grams: Math.round(grams * i.quantity), hours: i.type === 'custom' ? Math.round(i.estimate.hours * i.quantity * 10) / 10 : null,
         dueBy: o.shipBy ? `${o.shipBy}T12:00:00` : days ? new Date(Date.parse(o.createdAt) + days * 86400000).toISOString() : null,
         printed: Boolean(i.printed), rush: Boolean(i.options?.rush),
-        file: i.type === 'custom' ? `/api/admin/uploads/${encodeURIComponent(i.uploadId)}/download` : i.type === 'keychain' ? `/api/admin/orders/${encodeURIComponent(o.id)}/keychain/${n}?format=3mf` : '',
+        file: i.type === 'custom' ? `/api/admin/uploads/${encodeURIComponent(i.uploadId)}/download` : i.type === 'keychain' ? `/api/admin/orders/${encodeURIComponent(o.id)}/keychain/${n}?format=stl` : '',
+        file3mf: i.type === 'keychain' ? `/api/admin/orders/${encodeURIComponent(o.id)}/keychain/${n}?format=3mf` : '',
       });
     });
   }
@@ -2360,13 +2432,29 @@ app.get(
   '/api/admin/orders/:id/keychain/:n',
   wrap(async (req, res) => {
     const o = store.get().orders.find((x) => x.id === req.params.id);
-    const item = o?.items[Number(req.params.n)];
+    const n = Number(req.params.n);
+    const item = o?.items[n];
     if (!item || item.type !== 'keychain') return res.status(404).json({ error: 'Keychain not found.' });
     const format = ['3mf', 'stl', 'base', 'letters'].includes(req.query.format) ? req.query.format : '3mf';
     // The item carries the sizes saved with the order (item.dims), so later
     // settings changes don't change what the customer bought.
     const k = settings().keychains;
-    const buf = format === '3mf' ? await keychain.make3mf(k, item) : await keychain.makeStl(k, item, format === 'stl' ? 'all' : format);
+    let buf;
+    const savedPath = format === 'stl' && item.stlFile ? path.join(store.KEYCHAIN_DIR, path.basename(item.stlFile)) : '';
+    if (savedPath && fs.existsSync(savedPath)) {
+      buf = fs.readFileSync(savedPath);
+    } else {
+      buf = format === '3mf' ? await keychain.make3mf(k, item) : await keychain.makeStl(k, item, format === 'stl' ? 'all' : format);
+      if (format === 'stl') {
+        try {
+          const diskName = `${o.id}-${n}.stl`;
+          fs.writeFileSync(path.join(store.KEYCHAIN_DIR, diskName), buf);
+          item.stlFile = diskName;
+          item.stlName = keychain.fileName(item, 'stl');
+          store.save();
+        } catch { /* non-fatal cache write */ }
+      }
+    }
     const name = keychain.fileName(item, format === '3mf' ? '3mf' : format === 'stl' ? 'stl' : `${format}.stl`);
     res.set('Content-Disposition', `attachment; filename="${name}"`);
     res.type(format === '3mf' ? 'application/vnd.ms-package.3dmanufacturing-3dmodel+xml' : 'model/stl').send(buf);
@@ -2378,6 +2466,13 @@ app.delete('/api/admin/orders/:id', (req, res) => {
   const o = d.orders.find((x) => x.id === req.params.id);
   if (o && o.status !== settings().orders.cancelledStatus && ['unpaid', 'due'].includes(o.payment?.status)) {
     return res.status(409).json({ error: 'Cancel this order first, so its stock and any gift card amount go back (and an open payment page is closed).' });
+  }
+  if (o) {
+    for (const item of o.items || []) {
+      if (item.type === 'keychain' && item.stlFile) {
+        try { fs.unlinkSync(path.join(store.KEYCHAIN_DIR, path.basename(item.stlFile))); } catch { /* ignore */ }
+      }
+    }
   }
   d.orders = d.orders.filter((x) => x.id !== req.params.id);
   store.save();

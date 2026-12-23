@@ -10,7 +10,7 @@
 <body>
   <main id="order"><p class="muted">Loading your order…</p></main>
   <script type="module">
-    import { initPage, api, esc, money, setCart, fmtDay, $ } from '/js/common.js';
+    import { initPage, api, esc, money, setCart, fmtDay, ICONS, $ } from '/js/common.js';
 
     const s = await initPage('order');
     const q = new URLSearchParams(location.search);
@@ -18,21 +18,20 @@
     const t = q.get('t');
     const fmtDate = (iso) => new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
-    // A guest order: offer an account, or adding it to the one you're logged in to.
     async function accountBox() {
       const box = $('#acct-box');
       const me = (await api('/api/account').catch(() => ({}))).customer;
       box.innerHTML = me
-        ? `<h2 style="font-size:1.2rem">Save this order to your account?</h2>
-           <p class="muted" style="margin-top:-4px">You're logged in as ${esc(me.email)}.</p>
+        ? `<h2 style="font-size:1.15rem">Save this order to your account?</h2>
+           <p class="muted" style="margin-top:-2px;font-size:.9rem">Signed in as ${esc(me.email)}.</p>
            <button class="btn" id="acct-go">Add to my account</button><div id="acct-out"></div>`
-        : `<h2 style="font-size:1.2rem">Keep track of your orders</h2>
-           <p class="muted" style="margin-top:-4px">Create an account with this order's email: this order and future ones show up in one place, and checkout fills itself in.</p>
+        : `<h2 style="font-size:1.15rem">Keep track of your orders</h2>
+           <p class="muted" style="margin-top:-2px;font-size:.9rem">Create an account with this order's email to track orders in one place and check out faster.</p>
            <form id="acct-form" style="max-width:420px">
              <div class="field"><label for="acct-pass">Choose a password (8 characters or more)</label><input id="acct-pass" type="password" autocomplete="new-password"></div>
              <button class="btn" id="acct-go" type="submit">Create account</button>
            </form>
-           <p class="muted" style="font-size:.85rem;margin:8px 0 0">Already have one? <a href="/account?next=${encodeURIComponent(location.pathname + location.search)}">Log in</a> to add this order.</p>
+           <p class="muted" style="font-size:.84rem;margin:8px 0 0">Already have one? <a href="/account?next=${encodeURIComponent(location.pathname + location.search)}">Sign in</a> to add this order.</p>
            <div id="acct-out"></div>`;
       box.classList.remove('hidden');
       const go = async (e) => {
@@ -40,7 +39,7 @@
         $('#acct-go').disabled = true;
         try {
           await api('/api/account/from-order', { method: 'POST', body: { o: id, t, password: $('#acct-pass')?.value } });
-          box.innerHTML = '<p class="ok-text" style="margin:0">✓ This order is saved to <a href="/account">your account</a>.</p>';
+          box.innerHTML = '<p class="ok-text" style="margin:0">This order is saved to <a href="/account">your account</a>.</p>';
         } catch (err) {
           $('#acct-out').innerHTML = `<div class="notice error" style="margin-top:10px">${esc(err.message)}</div>`;
           $('#acct-go').disabled = false;
@@ -63,46 +62,47 @@
       const tt = o.totals;
       const line = (k, v, cls = '') => `<div class="summary-line ${cls}"><span>${esc(k)}</span><span>${v}</span></div>`;
       const stepIdx = o.steps.indexOf(o.status);
-      const icon = o.cancelled ? '🛑' : o.payment.status === 'unpaid' ? '💳' : stepIdx >= o.steps.length - 1 ? '🎉' : '📦';
+      const icon = o.cancelled ? ICONS.shield : o.payment.status === 'unpaid' ? ICONS.lock : stepIdx >= o.steps.length - 1 ? ICONS.check : ICONS.box;
       const headline = o.cancelled ? 'This order was cancelled'
-        : o.payment.status === 'unpaid' ? 'Almost done: your order is waiting for payment'
-        : `Thanks, ${esc(o.customer.name.split(' ')[0])}! Here's your order.`;
+        : o.payment.status === 'unpaid' ? 'Your order is waiting for payment'
+        : `Thanks, ${esc(o.customer.name.split(' ')[0])} — here is your order.`;
       $('#order').innerHTML = `
-        ${q.get('canceled') && o.payment.status === 'unpaid' ? '<div class="notice info">The payment page was closed before paying. Your order is saved: you can pay below whenever you are ready.</div>' : ''}
-        ${q.get('session_id') && o.payment.status === 'paid' ? '<div class="notice ok">Payment received. Thank you! A confirmation is on its way to your inbox.</div>' : ''}
+        ${q.get('canceled') && o.payment.status === 'unpaid' ? '<div class="notice info">The payment page was closed before paying. Your order is saved — you can pay below whenever you are ready.</div>' : ''}
+        ${q.get('session_id') && o.payment.status === 'paid' ? '<div class="notice ok">Payment received. Thank you — a confirmation is on its way to your inbox.</div>' : ''}
         <div class="page-head order-status">
-          <div class="big-icon" aria-hidden="true">${icon}</div>
+          <div class="status-mark" aria-hidden="true">${icon.replace('svg-ic', 'svg-ic lg')}</div>
           <div>
-            <h1 style="margin:0">${headline}</h1>
-            <p style="margin:4px 0 0">Order <strong>${esc(o.number)}</strong> · placed ${esc(fmtDate(o.createdAt))}</p>
+            <div class="eyebrow" style="margin-bottom:4px">Order Tracking · ${esc(o.number)}</div>
+            <h1 style="margin:0;font-size:clamp(1.5rem,3vw,2.15rem)">${headline}</h1>
+            <p style="margin:4px 0 0;font-size:.9rem">Placed <span class="mono">${esc(fmtDate(o.createdAt))}</span></p>
           </div>
         </div>
         <div class="order-layout">
-          <div style="display:grid;gap:22px">
+          <div style="display:grid;gap:20px">
             <section class="card">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
-                <h2 style="font-size:1.3rem;margin:0">Status: <span class="status-pill ${o.cancelled ? 'bad' : ''}">${esc(o.status)}</span></h2>
+                <h2 style="font-size:1.15rem;margin:0;display:flex;align-items:center;gap:10px"><span>Status</span><span class="status-pill ${o.cancelled ? 'bad' : 'hot'}">${esc(o.status)}</span></h2>
                 ${paymentPill(o)}
               </div>
               ${!o.cancelled && stepIdx >= 0 ? `<ol class="progress-steps" aria-label="Order progress">${o.steps.map((st, i) =>
                 `<li class="${i <= stepIdx ? 'done' : ''} ${i === stepIdx ? 'current' : ''}" ${i === stepIdx ? 'aria-current="step"' : ''}>${esc(st)}</li>`).join('')}</ol>` : ''}
               ${o.canPay ? `<div class="notice info" style="margin-top:18px"><p style="margin:0 0 10px">We start printing as soon as your payment goes through.</p>
-                <button class="btn big" id="pay">💳 ${esc(s.payments.payButtonText || 'Pay now')} · ${money(tt.total, s)}</button><div id="pay-error"></div></div>` : ''}
-              ${o.shipBy && !o.cancelled && !o.tracking && stepIdx < Math.max(0, o.steps.findIndex((x) => /ready|ship|complete/i.test(x))) ? `<p class="ship-by" style="margin:16px 0 0">📦 Expected to ship by <strong>${esc(fmtDay(o.shipBy))}</strong></p>` : ''}
+                <button class="btn big" id="pay">${esc(s.payments.payButtonText || 'Pay now')} · ${money(tt.total, s)}</button><div id="pay-error"></div></div>` : ''}
+              ${o.shipBy && !o.cancelled && !o.tracking && stepIdx < Math.max(0, o.steps.findIndex((x) => /ready|ship|complete/i.test(x))) ? `<p class="ship-by muted" style="margin:16px 0 0;font-size:.9rem;display:flex;align-items:center;gap:6px">${ICONS.truck}<span>Expected to ship by <strong style="color:var(--text)">${esc(fmtDay(o.shipBy))}</strong></span></p>` : ''}
               ${o.paymentInstructions && !o.cancelled ? `<div class="notice info" style="margin-top:18px">${esc(o.paymentInstructions)}</div>` : ''}
-              ${o.tracking ? `<div class="notice ok" style="margin-top:18px">🚚 Shipped${o.tracking.carrier ? ` with ${esc(o.tracking.carrier)}` : ''}. Tracking number: <strong>${esc(o.tracking.number)}</strong>
-                ${o.tracking.url ? `<div style="margin-top:10px"><a class="btn small" href="${esc(o.tracking.url)}" target="_blank" rel="noopener">Track the package</a></div>` : ''}</div>` : ''}
+              ${o.tracking ? `<div class="notice ok" style="margin-top:18px">Shipped${o.tracking.carrier ? ` with ${esc(o.tracking.carrier)}` : ''}. Tracking number: <strong class="mono">${esc(o.tracking.number)}</strong>
+                ${o.tracking.url ? `<div style="margin-top:10px"><a class="btn small" href="${esc(o.tracking.url)}" target="_blank" rel="noopener">Track package</a></div>` : ''}</div>` : ''}
             </section>
             ${s.customers?.accountsEnabled && !o.linked ? '<section class="card hidden" id="acct-box"></section>' : ''}
             ${o.reviewable.length ? `<section class="card" id="review-box">
-              <h2 style="font-size:1.2rem">How did we do?</h2>
-              <p class="muted" style="margin-top:-4px">A quick review helps other customers. It appears on the product page with your first name and last initial.</p>
-              ${o.reviewable.map((r) => r.reviewed ? `<p class="ok-text">✓ Thanks for reviewing ${esc(r.name)}!</p>` : `
+              <h2 style="font-size:1.15rem">How did we do?</h2>
+              <p class="muted" style="margin-top:-2px;font-size:.9rem">A quick review helps other customers. It appears on the product page with your first name and last initial.</p>
+              ${o.reviewable.map((r) => r.reviewed ? `<p class="ok-text">Thanks for reviewing ${esc(r.name)}.</p>` : `
                 <form class="review-form" data-product="${esc(r.productId)}">
-                  <div style="font-weight:800;margin-bottom:6px">${esc(r.name)}</div>
+                  <div style="font-weight:700;margin-bottom:6px">${esc(r.name)}</div>
                   <div class="star-input" role="radiogroup" aria-label="Rating">${[1, 2, 3, 4, 5].map((n) => `<label><input type="radio" name="rating-${esc(r.productId)}" value="${n}" ${n === 5 ? 'checked' : ''}><span aria-hidden="true">★</span><span class="sr-only">${n} star${n > 1 ? 's' : ''}</span></label>`).join('')}</div>
                   <div class="field"><textarea rows="3" maxlength="2000" placeholder="What did you like? (optional)" aria-label="Your review"></textarea></div>
-                  ${s.store.allowReviewPhotos ? `<div class="field review-photo-field"><label class="btn secondary small file-btn">📷 Add a photo (optional)<input type="file" accept="image/jpeg,image/png,image/webp" class="sr-only" data-photo></label>
+                  ${s.store.allowReviewPhotos ? `<div class="field review-photo-field"><label class="btn secondary small file-btn">${ICONS.upload}<span>Add a photo (optional)</span><input type="file" accept="image/jpeg,image/png,image/webp" class="sr-only" data-photo></label>
                     <div class="photo-preview hidden"><img alt="Your photo"><button type="button" class="link-btn" data-unphoto>Remove</button></div></div>` : ''}
                   <div class="form-msg"></div>
                   <button class="btn small">Send review</button>

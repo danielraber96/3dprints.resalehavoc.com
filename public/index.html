@@ -12,7 +12,7 @@
 <body>
   <main class="home" id="home"></main>
   <script type="module">
-    import { initPage, api, esc, money, safeUrl, swatchColor, galleryHtml, wireGalleries, reviewsHtml, imgAttrs, shipByDate, $ } from '/js/common.js';
+    import { initPage, api, esc, money, safeUrl, swatchColor, galleryHtml, wireGalleries, reviewsHtml, imgAttrs, shipByDate, ICONS, $ } from '/js/common.js';
 
     const s = await initPage('shop');
     if (s) {
@@ -23,10 +23,14 @@
       const colors = new Set(s.materials.flatMap((m) => String(m.colors).split(',').map((c) => c.trim()).filter(Boolean)));
       const shop = s.store.enabled && h.showShop;
       const quote = s.quoting.enabled;
+      const featIcons = [ICONS.cube, ICONS.layers, ICONS.shield, ICONS.truck];
+      const buildVol = s.printer?.buildVolumeXmm
+        ? `${s.printer.buildVolumeXmm} × ${s.printer.buildVolumeYmm} × ${s.printer.buildVolumeZmm} mm`
+        : '256³ mm';
 
       const sections = [];
 
-      // hero
+      // Editorial split hero
       sections.push(`
         <section class="hero ${heroImg || hero3d ? '' : 'no-visual'}">
           <div class="wrap">
@@ -35,45 +39,59 @@
               <h1>${esc(a.heroTitle)}</h1>
               <p class="lead">${esc(a.heroSubtitle)}</p>
               <div class="actions">
-                ${quote ? `<a class="btn big" href="/quote">${esc(h.ctaButtonText || 'Get an instant quote')}</a>` : ''}
-                ${shop ? `<a class="btn secondary big" href="#shop">Browse prints</a>` : ''}
+                ${quote ? `<a class="btn big" href="/quote">${ICONS.upload}<span>${esc(h.ctaButtonText || 'Get an instant quote')}</span></a>` : ''}
+                ${shop ? `<a class="btn secondary big" href="#shop"><span>Browse prints</span>${ICONS.arrowRight}</a>` : ''}
               </div>
-              <div class="hero-points">
-                ${quote ? `<span>Price in seconds</span><span>${s.quoting.allowedExtensions.map((e) => e.toUpperCase()).join(', ')} files</span>` : ''}
-                <span>Order today, ships by ${esc(shipByDate(s, s.pricing.standardTurnaroundDays))}</span>
+              <div class="hero-metrics">
+                <div>
+                  <div class="m-k">Next ship date</div>
+                  <div class="m-v">${esc(shipByDate(s, s.pricing.standardTurnaroundDays))}</div>
+                </div>
+                <div>
+                  <div class="m-k">Build envelope</div>
+                  <div class="m-v">${esc(buildVol)}</div>
+                </div>
+                <div>
+                  <div class="m-k">${quote ? 'File formats' : 'Materials'}</div>
+                  <div class="m-v">${quote ? esc(s.quoting.allowedExtensions.map((e) => e.toUpperCase()).join(' · ')) : `${s.materials.length} filaments`}</div>
+                </div>
               </div>
             </div>
-            ${heroImg ? `<div class="hero-visual"><img ${imgAttrs(heroImg, 640)} alt=""></div>` : ''}
-            ${hero3d ? `<div class="hero-visual" id="hero-3d"><div class="blob"></div>
-              <div class="tag t1"><span class="dot"></span>${s.materials.length} material${s.materials.length === 1 ? '' : 's'}</div>
-              <div class="tag t2">🎨 ${colors.size} color${colors.size === 1 ? '' : 's'}</div></div>` : ''}
+            ${heroImg || hero3d ? `
+              <div class="hero-frame">
+                ${heroImg ? `<div class="hero-visual"><img ${imgAttrs(heroImg, 640)} alt=""></div>` : `<div class="hero-visual" id="hero-3d"></div>`}
+                <div class="hero-frame-foot">
+                  <div class="spec-tags">
+                    <span><strong>${s.materials.length}</strong> material${s.materials.length === 1 ? '' : 's'}</span>
+                    <span>${colors.size} color${colors.size === 1 ? '' : 's'}</span>
+                  </div>
+                  <div class="dots" style="border:0;padding:0">
+                    ${[...colors].slice(0, 6).map((c) => `<span title="${esc(c)}" style="background:${esc(swatchColor(c))}"></span>`).join('')}
+                  </div>
+                </div>
+              </div>` : ''}
           </div>
         </section>`);
 
-      // features
+      // Architectural value props band
       if (h.showFeatures && h.features.length) {
-        sections.push(`<section class="section" style="padding-top:12px"><div class="wrap"><div class="features">
-          ${h.features.map((f) => `<div class="feature"><div class="icon" aria-hidden="true">${esc(f.icon)}</div><h2>${esc(f.title)}</h2><p>${esc(f.text)}</p></div>`).join('')}
+        sections.push(`<section class="features-band"><div class="wrap"><div class="features">
+          ${h.features.map((f, i) => `<div class="feature"><div class="icon" aria-hidden="true">${featIcons[i % featIcons.length]}</div><div><h2>${esc(f.title)}</h2><p>${esc(f.text)}</p></div></div>`).join('')}
         </div></div></section>`);
       }
 
-      // how it works
-      if (quote && h.showSteps && h.steps.length) {
-        sections.push(`<section class="section tint"><div class="wrap">
-          <div class="section-head"><h2>${esc(h.stepsTitle)}</h2></div>
-          <div class="steps">${h.steps.map((st) => `<div class="step"><h3>${esc(st.title)}</h3><p>${esc(st.text)}</p></div>`).join('')}</div>
-          <div class="center-cta"><a class="btn" href="/quote">${esc(h.ctaButtonText || 'Get an instant quote')}</a></div>
-        </div></section>`);
-      }
-
-      // shop
+      // Ready-made shop catalog
       if (shop) {
         sections.push(`<section class="section" id="shop"><div class="wrap">
-          <div class="section-head"><h2>${esc(h.shopTitle || s.store.title)}</h2>${h.shopSubtitle ? `<p>${esc(h.shopSubtitle)}</p>` : ''}</div>
+          <div class="section-head">
+            <div class="eyebrow">Ready-Made Studio Catalog</div>
+            <h2>${esc(h.shopTitle || s.store.title)}</h2>
+            ${h.shopSubtitle ? `<p>${esc(h.shopSubtitle)}</p>` : ''}
+          </div>
           <div class="toolbar">
             <div class="chips" id="cats"></div>
             <div class="tools-right">
-              <input id="search" type="search" placeholder="🔍 Search prints" aria-label="Search prints">
+              <input id="search" type="search" placeholder="Search prints…" aria-label="Search prints">
               <select id="sort" aria-label="Sort">
                 <option value="featured">Featured first</option>
                 <option value="newest">Newest</option>
@@ -88,57 +106,82 @@
         </div></section>`);
       }
 
-      // custom keychains
-      if (h.showKeychains && s.keychains?.enabled && s.keychainOptions?.fonts.length) {
-        sections.push(`<section class="section" style="padding-top:0"><div class="wrap"><div class="card kc-band">
-          <div style="display:flex;gap:20px;align-items:center">
-            <div class="kc-art" aria-hidden="true">🔑</div>
-            <div><h2 style="margin:0 0 6px">${esc(h.keychainsTitle)}</h2><p class="muted" style="margin:0;font-size:1.05rem">${esc(h.keychainsText)}</p></div>
+      // How custom prints work
+      if (quote && h.showSteps && h.steps.length) {
+        sections.push(`<section class="section tint"><div class="wrap">
+          <div class="section-head">
+            <div class="eyebrow">On-Demand Workflow</div>
+            <h2>${esc(h.stepsTitle)}</h2>
           </div>
-          <a class="btn big" href="/keychain">${esc(h.keychainsButtonText)}</a>
+          <div class="steps">${h.steps.map((st) => `<div class="step"><h3>${esc(st.title)}</h3><p>${esc(st.text)}</p></div>`).join('')}</div>
+          <div class="center-cta"><a class="btn" href="/quote">${ICONS.upload}<span>${esc(h.ctaButtonText || 'Get an instant quote')}</span></a></div>
+        </div></section>`);
+      }
+
+      // Custom keychains band
+      if (h.showKeychains && s.keychains?.enabled && s.keychainOptions?.fonts.length) {
+        sections.push(`<section class="section" style="padding-bottom:24px"><div class="wrap"><div class="card kc-band">
+          <div style="display:flex;gap:18px;align-items:center">
+            <div class="kc-art" aria-hidden="true">${ICONS.key}</div>
+            <div>
+              <div class="eyebrow" style="margin-bottom:4px">Interactive 3D Designer</div>
+              <h2 style="margin:0 0 6px;font-size:1.35rem">${esc(h.keychainsTitle)}</h2>
+              <p class="muted" style="margin:0;font-size:.95rem">${esc(h.keychainsText)}</p>
+            </div>
+          </div>
+          <a class="btn big" href="/keychain"><span>${esc(h.keychainsButtonText)}</span>${ICONS.arrowRight}</a>
         </div></div></section>`);
       }
 
-      // materials
-      // photos of real prints
+      // Gallery
       const gallery = h.showGallery ? galleryHtml(h.gallery) : '';
       if (gallery) {
-        sections.push(`<section class="section" style="padding-top:12px"><div class="wrap">
+        sections.push(`<section class="section" style="padding-top:24px"><div class="wrap">
           <div class="section-head"><h2>${esc(h.galleryTitle)}</h2></div>${gallery}
         </div></section>`);
       }
 
+      // Materials spec sheet
       if (h.showMaterials && s.materials.length) {
         sections.push(`<section class="section tint"><div class="wrap">
-          <div class="section-head"><h2>${esc(h.materialsTitle)}</h2></div>
+          <div class="section-head">
+            <div class="eyebrow">Material Spec Sheet</div>
+            <h2>${esc(h.materialsTitle)}</h2>
+          </div>
           <div class="materials">${s.materials.map((m) => {
             const cs = String(m.colors).split(',').map((c) => c.trim()).filter(Boolean);
-            return `<div class="material"><h3>${esc(m.name)}</h3><p>${esc(m.description)}</p>
-              <div class="dots">${cs.map((c) => `<span title="${esc(c)}" style="background:${esc(swatchColor(c))}"></span>`).join('')}</div></div>`;
+            return `<div class="material">
+              <div class="material-head"><h3>${esc(m.name)}</h3><span class="material-rate">${cs.length} color${cs.length === 1 ? '' : 's'}</span></div>
+              <p>${esc(m.description)}</p>
+              <div class="dots">${cs.map((c) => `<span title="${esc(c)}" style="background:${esc(swatchColor(c))}"></span>`).join('')}</div>
+            </div>`;
           }).join('')}</div>
         </div></section>`);
       }
 
-      // call to action
-      if (quote && h.showCta) {
-        sections.push(`<section class="section"><div class="wrap"><div class="cta-band">
-          <div><h2>${esc(h.ctaTitle)}</h2><p>${esc(h.ctaText)}</p></div>
-          <a class="btn big" href="/quote">${esc(h.ctaButtonText || 'Get an instant quote')}</a>
-        </div></div></section>`);
-      }
-
-      // reviews
+      // Reviews
       if (h.showReviews && h.reviews.some((r) => r.text)) {
-        sections.push(`<section class="section tint"><div class="wrap">
+        sections.push(`<section class="section"><div class="wrap">
           <div class="section-head"><h2>${esc(h.reviewsTitle)}</h2></div>${reviewsHtml(h.reviews)}
         </div></section>`);
       }
 
+      // Call to action
+      if (quote && h.showCta) {
+        sections.push(`<section class="section" style="padding-bottom:24px"><div class="wrap"><div class="cta-band">
+          <div><h2>${esc(h.ctaTitle)}</h2><p>${esc(h.ctaText)}</p></div>
+          <a class="btn big" href="/quote">${ICONS.upload}<span>${esc(h.ctaButtonText || 'Get an instant quote')}</span></a>
+        </div></div></section>`);
+      }
+
       // FAQ
       if (h.showFaq && h.faq.length) {
-        sections.push(`<section class="section" style="padding-top:12px"><div class="wrap">
-          <div class="section-head"><h2>${esc(h.faqTitle)}</h2></div>
-          <div class="faq">${h.faq.map((f) => `<details><summary>${esc(f.question)}</summary><p>${esc(f.answer)}</p></details>`).join('')}</div>
+        sections.push(`<section class="section" style="padding-top:32px"><div class="wrap">
+          <div class="section-head">
+            <div class="eyebrow">Support &amp; Specs</div>
+            <h2>${esc(h.faqTitle)}</h2>
+          </div>
+          <div class="faq">${h.faq.map((f, i) => `<details ${i === 0 ? 'open' : ''}><summary>${esc(f.question)}</summary><p>${esc(f.answer)}</p></details>`).join('')}</div>
         </div></section>`);
       }
 
@@ -146,8 +189,6 @@
       wireGalleries($('#home'));
 
       if (hero3d) {
-        // Start the 3D shape once the page has finished loading, so it never
-        // holds up the text and buttons.
         const start3d = () => (window.requestIdleCallback || setTimeout)(() => {
           import('/js/hero3d.js').then(({ startHero3d }) => startHero3d($('#hero-3d'), a.primaryColor, a.accentColor)).catch(() => {});
         }, { timeout: 1500 });
@@ -177,22 +218,21 @@
           list.sort(by[sort] || by.featured);
           $('#more').classList.toggle('hidden', list.length <= shown);
           list = list.slice(0, shown);
-          // A card for the keychain designer, first in the list.
           const kc = s.keychains?.enabled && s.keychainOptions?.fonts.length && !cat
             && (!q || `custom keychain name ${s.keychains.title} ${s.keychains.heading}`.toLowerCase().includes(q));
           const kcCard = kc ? `
               <a class="product-card kc-card" href="/keychain">
-                <div class="img"><span style="font-size:2.6rem">🔑</span></div>
+                <div class="img" style="background:var(--primary-soft);color:var(--primary-ink)">${ICONS.key.replace('svg-ic', 'svg-ic xl')}</div>
                 <div class="body">
                   <h3>${esc(s.keychains.heading)}</h3>
                   <div class="price">From ${money(s.keychains.basePrice, s)}</div>
-                  <div class="badges"><span class="badge cool">Personalize it</span><span class="badge cool">3D preview</span></div>
+                  <div class="badges"><span class="badge hot">Personalize live</span><span class="badge cool">3D preview</span></div>
                 </div>
               </a>` : '';
           $('#grid').innerHTML = list.length || kc
             ? kcCard + list.map((p) => `
               <a class="product-card" href="/product?id=${encodeURIComponent(p.id)}">
-                <div class="img">${p.images?.[0] ? `<img ${imgAttrs(p.images[0], 320)} alt="" loading="lazy">` : (p.model ? '<span style="font-size:2.4rem">🧊</span>' : '<span style="font-size:2.4rem">🖨️</span>')}</div>
+                <div class="img">${p.images?.[0] ? `<img ${imgAttrs(p.images[0], 320)} alt="" loading="lazy">` : (p.model ? ICONS.cube.replace('svg-ic', 'svg-ic xl') : ICONS.box.replace('svg-ic', 'svg-ic xl'))}</div>
                 <div class="body">
                   <h3>${esc(p.name)}</h3>
                   <div class="price">${money(p.price, s)}${p.compareAtPrice > p.price ? `<s>${money(p.compareAtPrice, s)}</s>` : ''}</div>
@@ -201,11 +241,11 @@
                     ${p.compareAtPrice > p.price ? '<span class="badge hot">Sale</span>' : ''}
                     ${p.model ? '<span class="badge cool">3D view</span>' : ''}
                     ${!p.inStock ? '<span class="badge">Out of stock</span>' : p.lowStock ? '<span class="badge">Only a few left</span>' : ''}
-                    ${p.stock != null && p.inStock ? `<span class="badge">${p.stock} in stock</span>` : ''}
+                    ${p.stock != null && p.inStock ? `<span class="badge mono">${p.stock} in stock</span>` : ''}
                   </div>
                 </div>
               </a>`).join('')
-            : `<div class="empty"><div class="big-icon">🧩</div><h3>${q || cat ? 'Nothing matches that' : 'New prints are on the way'}</h3>
+            : `<div class="empty"><div class="big-icon">${ICONS.cube}</div><h3>${q || cat ? 'Nothing matches that' : 'New prints are on the way'}</h3>
                 <p style="margin:0">${quote ? 'In the meantime, <a href="/quote">upload your own model</a> for an instant quote.' : 'Check back soon.'}</p></div>`;
         };
         $('#cats').addEventListener('click', (e) => {

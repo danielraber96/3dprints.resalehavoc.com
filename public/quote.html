@@ -17,7 +17,7 @@
 <body>
   <main>
     <div class="page-head">
-      <div class="eyebrow">⚡ Price in seconds</div>
+      <div class="eyebrow">Instant 3D Print Quote</div>
       <h1 id="title"></h1>
       <p id="intro"></p>
     </div>
@@ -29,12 +29,12 @@
     <div class="quote-layout">
       <section>
         <div class="dropzone" id="drop" tabindex="0" role="button">
-          <div class="icon" aria-hidden="true">🧊</div>
+          <div class="icon" aria-hidden="true"><svg class="svg-ic lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg></div>
           <strong>Drop your 3D files here</strong>
-          <span class="muted">You'll see it in 3D and get a price straight away.</span>
+          <span class="muted">Inspect your model in 3D and get an instant price.</span>
           <div><span class="btn">Choose files</span></div>
-          <div class="muted" style="font-size:.85rem;margin-top:6px">One file or several: each part gets its own price.</div>
-          <div class="muted" id="drop-hint" style="margin-top:12px;font-size:.88rem"></div>
+          <div class="muted" style="font-size:.83rem;margin-top:8px">One file or several — each part gets its own price.</div>
+          <div class="muted mono" id="drop-hint" style="margin-top:10px;font-size:.8rem"></div>
           <input type="file" id="file" hidden>
         </div>
         <ul class="parts hidden" id="parts" aria-label="Your files"></ul>
@@ -49,8 +49,8 @@
             </div>
             <div class="overlay">Drag to rotate · scroll to zoom · right-drag to pan</div>
           </div>
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:10px;flex-wrap:wrap">
-            <div style="font-weight:800">📄 <span id="file-name"></span></div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:12px;flex-wrap:wrap">
+            <div class="mono" style="font-weight:700;font-size:.9rem"><span id="file-name"></span></div>
             <div style="display:flex;gap:10px;align-items:center">
               <label for="unit" id="unit-label" style="margin:0">File units</label>
               <select id="unit" style="width:auto">
