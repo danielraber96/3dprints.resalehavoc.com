@@ -112,7 +112,7 @@
   </main>
 
   <script type="module">
-    import { initPage, api, esc, money, addToCart, toast, swatchColor, $ } from '/js/common.js';
+    import { initPage, api, esc, money, addToCart, toast, swatchColor, shipByDate, $ } from '/js/common.js';
 
     const s = await initPage('quote');
     if (s && !s.quoting.enabled) {
@@ -324,7 +324,7 @@
           const m = Math.round((qt.estimate.hours - h) * 60);
           rows.push(['Estimated print time', `${h ? `${h} h ` : ''}${m} min per part`]);
         }
-        rows.push(['Ships in about', `${qt.estimate.turnaroundDays} business days`]);
+        rows.push(['Ships by', shipByDate(s, qt.estimate.turnaroundDays, { rush: $('#rush').checked })]);
         if (q.showPriceBreakdown) {
           const b = qt.breakdown;
           rows.push(['Price per part', money(b.unitPrice, s)]);

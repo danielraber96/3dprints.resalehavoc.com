@@ -356,6 +356,7 @@ async function renderOrders() {
               <div>Email</div><div><a href="mailto:${esc(c.email)}?subject=${encodeURIComponent(`Order ${o.number}`)}">${esc(c.email)}</a></div>
               ${c.phone ? `<div>Phone</div><div>${esc(c.phone)}</div>` : ''}
               <div>Account</div><div>${o.customerId ? '👤 Has an account' : '<span class="muted">Guest</span>'}</div>
+              ${o.shipBy ? `<div>Ships by</div><div>${new Date(`${o.shipBy}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })} <span class="muted">(promised when ordered)</span></div>` : ''}
               ${c.address ? `<div>Address</div><div style="white-space:pre-line">${esc(c.address)}</div>` : ''}
               <div>Delivery</div><div>${esc(t.shippingName)}</div>
               <div>Placed</div><div>${fmtDate(o.createdAt)}</div>
@@ -607,6 +608,8 @@ async function renderInbox() {
           <div class="inbox-head">${stars(r.rating)} <strong>${esc(r.productName)}</strong> <span class="muted" style="font-size:.85rem">${esc(r.name)} · order ${esc(r.orderNumber)} · ${fmtDate(r.createdAt)}</span>
             ${r.approved ? '<span class="badge pay ok">Shown</span>' : '<span class="badge pay warn">Waiting</span>'}</div>
           ${r.text ? `<p style="white-space:pre-line;margin:8px 0">${esc(r.text)}</p>` : '<p class="muted">(No text, just stars.)</p>'}
+          ${r.photo ? `<div class="review-photo-admin"><a href="${esc(r.photo)}" target="_blank" rel="noopener"><img src="${esc(sized(r.photo, 320))}" alt="Customer's photo"></a>
+            <button class="btn secondary small" data-delphoto>Remove photo</button></div>` : ''}
           <div class="field" style="margin:6px 0"><label>Public reply (optional)</label><textarea rows="2" data-reply>${esc(r.reply || '')}</textarea></div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
             ${r.approved ? '<button class="btn secondary small" data-approve="0">Hide</button>' : '<button class="btn small" data-approve="1">Approve and show</button>'}
@@ -625,6 +628,7 @@ async function renderInbox() {
       else if (reqEl && t.hasAttribute('data-delreq')) { if (!confirm('Delete this request?')) return; await call(`/api/admin/requests/${reqEl.dataset.req}`, { method: 'DELETE' }); }
       else if (revEl && t.dataset.approve) await call(`/api/admin/reviews/${revEl.dataset.rev}`, { method: 'PUT', body: { approved: t.dataset.approve === '1', reply: revEl.querySelector('[data-reply]').value } });
       else if (revEl && t.hasAttribute('data-savereply')) await call(`/api/admin/reviews/${revEl.dataset.rev}`, { method: 'PUT', body: { reply: revEl.querySelector('[data-reply]').value } });
+      else if (revEl && t.hasAttribute('data-delphoto')) { if (!confirm('Remove this photo? The review stays.')) return; await call(`/api/admin/reviews/${revEl.dataset.rev}`, { method: 'PUT', body: { removePhoto: true } }); }
       else if (revEl && t.hasAttribute('data-delrev')) { if (!confirm('Delete this review?')) return; await call(`/api/admin/reviews/${revEl.dataset.rev}`, { method: 'DELETE' }); }
       else return;
       draw();
@@ -641,7 +645,7 @@ async function renderCustomers() {
   let q = '';
   v.innerHTML = `
     <div class="head"><h1>Customers</h1><input id="c-find" type="search" placeholder="Name or email" style="max-width:240px"></div>
-    <p class="help">Customers who made an account. Guests are not listed (their details are on their orders). Customers can delete their own account; turn accounts off in Settings › Customer accounts.</p>
+    <p class="help">Customers who made an account (the email list is further down). Guests are not listed (their details are on their orders). Customers can delete their own account; turn accounts off in Settings › Customer accounts.</p>
     <div class="stat-cards" id="c-stats"></div>
     <div class="wrap-x"><table class="list"><thead><tr><th>Name</th><th>Email</th><th>Orders</th><th>Spent</th><th>Joined</th><th></th></tr></thead><tbody id="c-rows"></tbody></table></div>`;
   function draw() {
@@ -657,6 +661,33 @@ async function renderCustomers() {
       </tr>`).join('') : '<tr><td colspan="6" class="muted">No customer accounts yet.</td></tr>';
   }
   $('#c-find').addEventListener('input', (e) => { q = e.target.value.toLowerCase(); draw(); });
+
+  // Email sign-ups and cart reminders.
+  const mail = await call('/api/admin/subscribers');
+  const r = mail.reminders;
+  v.insertAdjacentHTML('beforeend', `
+    <div class="head" style="margin-top:34px"><h2 style="margin:0">Email list</h2>
+      <a class="btn secondary" href="/api/admin/subscribers.csv" download>⬇️ Download list (CSV)</a></div>
+    <p class="help">People who signed up for news and deals, at the bottom of the site or in the cart. To send them an email, import the CSV into a newsletter service (for example Mailchimp, MailerLite or Buttondown, which handle unsubscribes for you). ${mail.unsubscribed} address${mail.unsubscribed === 1 ? ' has' : 'es have'} unsubscribed from all marketing emails.</p>
+    <div class="stat-cards">
+      <div class="stat-card"><div class="k">Signed up</div><div class="v">${mail.subscribers.length}</div></div>
+      <div class="stat-card"><div class="k">Cart reminders sent</div><div class="v">${r.sent}</div></div>
+      <div class="stat-card"><div class="k">Came back to their cart</div><div class="v">${r.clicked}</div></div>
+      <div class="stat-card"><div class="k">Ordered after a reminder</div><div class="v">${r.ordered}</div></div>
+    </div>
+    <div class="wrap-x"><table class="list"><thead><tr><th>Email</th><th>Name</th><th>Signed up</th><th>Where</th><th></th></tr></thead><tbody id="s-rows">
+      ${mail.subscribers.length ? mail.subscribers.map((x) => `<tr data-email="${esc(x.email)}"><td>${esc(x.email)}</td><td>${esc(x.name || '')}</td><td>${fmtDate(x.createdAt)}</td><td>${x.source === 'checkout' ? 'Cart' : 'Footer'}</td><td><button class="btn secondary small" data-unsub>Remove</button></td></tr>`).join('')
+        : '<tr><td colspan="5" class="muted">No sign-ups yet.</td></tr>'}
+    </tbody></table></div>`);
+  v.addEventListener('click', async (e) => {
+    if (!e.target.hasAttribute('data-unsub')) return;
+    const row = e.target.closest('tr');
+    if (!confirm(`Remove ${row.dataset.email} from the email list?`)) return;
+    try {
+      await call(`/api/admin/subscribers/${encodeURIComponent(row.dataset.email)}`, { method: 'DELETE' });
+      row.remove();
+    } catch (err) { alert(err.message); }
+  });
   v.addEventListener('click', async (e) => {
     if (!e.target.hasAttribute('data-del')) return;
     const id = e.target.closest('tr').dataset.id;
@@ -1143,7 +1174,7 @@ const SECTION_TITLES = {
   pricing: 'Pricing', printer: 'Printer', materials: 'Materials', infillOptions: 'Infill options', layerHeights: 'Layer heights',
   finishes: 'Finishes', shipping: 'Shipping', checkout: 'Checkout', orders: 'Orders', notifications: 'Email notifications',
   security: 'Security', seo: 'Search engines (SEO)', social: 'Social links', legal: 'Terms & policies',
-  payments: 'Payments (Stripe)', discounts: 'Discount codes', giftCards: 'Gift cards', customers: 'Customer accounts', backups: 'Backups',
+  payments: 'Payments (Stripe)', discounts: 'Discount codes', giftCards: 'Gift cards', customers: 'Customer accounts', cartReminders: 'Cart reminder emails', newsletter: 'Email sign-up', backups: 'Backups',
 };
 const SELECTS = {
   'quoting.defaultUnit': [['mm', 'Millimeters'], ['cm', 'Centimeters'], ['in', 'Inches']],

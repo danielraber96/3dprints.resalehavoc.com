@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unsubscribe</title>
+  <link rel="stylesheet" href="/css/site.css">
+</head>
+<body>
+  <main>
+    <div class="card" style="max-width:520px;margin:30px auto;text-align:center" id="box">
+      <div class="big-icon" aria-hidden="true">✉️</div>
+      <h1 style="font-size:1.8rem">Unsubscribe</h1>
+      <p id="who" class="muted"></p>
+      <button class="btn" id="go">Unsubscribe me</button>
+      <div id="out" style="margin-top:14px"></div>
+    </div>
+  </main>
+  <script type="module">
+    import { initPage, api, esc, $ } from '/js/common.js';
+    await initPage('');
+    const q = new URLSearchParams(location.search);
+    const email = q.get('e') || '';
+    // The button (rather than unsubscribing on page load) stops email link
+    // scanners from unsubscribing people by accident.
+    $('#who').innerHTML = email ? `Stop all marketing emails to <strong>${esc(email)}</strong>, including cart reminders and news? You'll still get emails about orders you place.` : 'This link is missing its details.';
+    $('#go').disabled = !email;
+    $('#go').addEventListener('click', async () => {
+      $('#go').disabled = true;
+      try {
+        await api('/api/unsubscribe', { method: 'POST', body: { e: email, t: q.get('t') } });
+        $('#box').innerHTML = '<div class="big-icon" aria-hidden="true">👋</div><h1 style="font-size:1.8rem">You\'re unsubscribed</h1><p class="muted">We won\'t send you any more of these emails. Changed your mind? Sign up again at the bottom of any page.</p><a class="btn secondary" href="/">Back to the shop</a>';
+      } catch (e) {
+        $('#out').innerHTML = `<div class="notice error">${esc(e.message)}</div>`;
+        $('#go').disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>

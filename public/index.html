@@ -12,7 +12,7 @@
 <body>
   <main class="home" id="home"></main>
   <script type="module">
-    import { initPage, api, esc, money, safeUrl, swatchColor, galleryHtml, wireGalleries, reviewsHtml, imgAttrs, $ } from '/js/common.js';
+    import { initPage, api, esc, money, safeUrl, swatchColor, galleryHtml, wireGalleries, reviewsHtml, imgAttrs, shipByDate, $ } from '/js/common.js';
 
     const s = await initPage('shop');
     if (s) {
@@ -40,7 +40,7 @@
               </div>
               <div class="hero-points">
                 ${quote ? `<span>Price in seconds</span><span>${s.quoting.allowedExtensions.map((e) => e.toUpperCase()).join(', ')} files</span>` : ''}
-                <span>Ships in about ${esc(s.pricing.standardTurnaroundDays)} days</span>
+                <span>Order today, ships by ${esc(shipByDate(s, s.pricing.standardTurnaroundDays))}</span>
               </div>
             </div>
             ${heroImg ? `<div class="hero-visual"><img ${imgAttrs(heroImg, 640)} alt=""></div>` : ''}

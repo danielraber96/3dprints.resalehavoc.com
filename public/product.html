@@ -12,7 +12,7 @@
 <body>
   <main><p class="muted">Loading…</p></main>
   <script type="module">
-    import { initPage, api, esc, money, addToCart, toast, swatchColor, imgAttrs, sized, $ } from '/js/common.js';
+    import { initPage, api, esc, money, addToCart, toast, swatchColor, imgAttrs, sized, shipByDate, wireGalleries, $ } from '/js/common.js';
 
     const s = await initPage('shop');
     if (s) {
@@ -61,12 +61,13 @@
                     <div class="field"><label for="qty">Quantity</label><input id="qty" type="number" min="1" max="${max}" value="1"></div>
                     <button class="btn big" id="add" style="flex:1">Add to cart</button>
                   </div>
-                  <p class="muted" style="margin:12px 0 0;font-size:.92rem">📦 Ships in about ${esc(s.pricing.standardTurnaroundDays)} business days${s.shipping.freeShippingOver > 0 ? ` · free shipping over ${money(s.shipping.freeShippingOver, s)}` : ''}</p>
+                  <p class="muted" style="margin:12px 0 0;font-size:.92rem">📦 Order today, ships by <strong>${esc(shipByDate(s, s.pricing.standardTurnaroundDays))}</strong>${s.shipping.freeShippingOver > 0 ? ` · free shipping over ${money(s.shipping.freeShippingOver, s)}` : ''}</p>
                 </div>` : '<p class="notice info">This one is out of stock right now. Check back soon!</p>'}
             </div>
           </div>
           ${p.reviewCount ? `<section class="section" id="reviews" style="padding-bottom:0"><div class="section-head"><h2>What customers say</h2><p>${stars(p.rating)} ${p.rating.toFixed(1)} out of 5, from ${p.reviewCount} verified buyer${p.reviewCount === 1 ? '' : 's'}</p></div>
-            <div class="reviews">${p.reviews.map((r) => `<figure class="card review"><div class="stars-wrap">${stars(r.rating)}</div>${r.text ? `<blockquote>“${esc(r.text)}”</blockquote>` : ''}<figcaption>${esc(r.name)} · ${esc(new Date(r.createdAt).toLocaleDateString(undefined, { month: 'short', year: 'numeric' }))}</figcaption>${r.reply ? `<p class="review-reply"><strong>Reply from ${esc(s.general.siteName)}:</strong> ${esc(r.reply)}</p>` : ''}</figure>`).join('')}</div></section>` : ''}`;
+            <div class="reviews">${p.reviews.map((r) => `<figure class="card review"><div class="stars-wrap">${stars(r.rating)}</div>${r.text ? `<blockquote>“${esc(r.text)}”</blockquote>` : ''}${r.photo ? `<div class="gallery review-photos"><figure><button type="button" data-full="${esc(sized(r.photo, 1600))}" data-caption="Photo from ${esc(r.name)}" aria-label="View ${esc(r.name)}'s photo larger"><img ${imgAttrs(r.photo, 320)} alt="Photo from ${esc(r.name)}" loading="lazy"></button></figure></div>` : ''}<figcaption>${esc(r.name)} · ${esc(new Date(r.createdAt).toLocaleDateString(undefined, { month: 'short', year: 'numeric' }))}</figcaption>${r.reply ? `<p class="review-reply"><strong>Reply from ${esc(s.general.siteName)}:</strong> ${esc(r.reply)}</p>` : ''}</figure>`).join('')}</div></section>` : ''}`;
+        if ($('#reviews')) wireGalleries($('#reviews'));
         $('.thumbs')?.addEventListener('click', (e) => {
           if (e.target.tagName !== 'IMG') return;
           const m = $('#main-img');

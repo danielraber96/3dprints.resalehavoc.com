@@ -33,12 +33,21 @@ function fakeStripe() {
         coupons.set(c.id, c);
         return send(200, c);
       }
+      if (req.method === 'POST' && url === '/v1/customers') {
+        return send(200, { id: id('cus'), object: 'customer', email: f.email, name: f.name, address: { postal_code: f['address[postal_code]'] || null } });
+      }
       if (req.method === 'POST' && url === '/v1/checkout/sessions') {
         let total = 0;
         for (let i = 0; f[`line_items[${i}][quantity]`]; i++) total += Number(f[`line_items[${i}][price_data][unit_amount]`]) * Number(f[`line_items[${i}][quantity]`]);
         const coupon = coupons.get(f['discounts[0][coupon]']);
         if (coupon) total -= coupon.amount_off;
+        // Stripe Tax stand-in: a flat 8% on whatever is paid by card.
+        const tax = f['automatic_tax[enabled]'] === 'true' ? Math.round(total * 0.08) : 0;
+        total += tax;
         const s = {
+          total_details: { amount_tax: tax, amount_discount: coupon ? coupon.amount_off : 0 },
+          customer: f.customer || null,
+          automatic_tax: { enabled: f['automatic_tax[enabled]'] === 'true' },
           id: id('cs'), object: 'checkout.session', status: 'open', payment_status: 'unpaid', amount_total: total,
           currency: f.currency || 'usd', url: '', metadata: { orderId: f['metadata[orderId]'], orderNumber: f['metadata[orderNumber]'] },
           customer_email: f.customer_email, success_url: f.success_url, cancel_url: f.cancel_url, expires_at: Number(f.expires_at), payment_intent: null,

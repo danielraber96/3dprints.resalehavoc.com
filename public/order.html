@@ -10,7 +10,7 @@
 <body>
   <main id="order"><p class="muted">Loading your order…</p></main>
   <script type="module">
-    import { initPage, api, esc, money, setCart, $ } from '/js/common.js';
+    import { initPage, api, esc, money, setCart, fmtDay, $ } from '/js/common.js';
 
     const s = await initPage('order');
     const q = new URLSearchParams(location.search);
@@ -88,6 +88,7 @@
                 `<li class="${i <= stepIdx ? 'done' : ''} ${i === stepIdx ? 'current' : ''}" ${i === stepIdx ? 'aria-current="step"' : ''}>${esc(st)}</li>`).join('')}</ol>` : ''}
               ${o.canPay ? `<div class="notice info" style="margin-top:18px"><p style="margin:0 0 10px">We start printing as soon as your payment goes through.</p>
                 <button class="btn big" id="pay">💳 ${esc(s.payments.payButtonText || 'Pay now')} · ${money(tt.total, s)}</button><div id="pay-error"></div></div>` : ''}
+              ${o.shipBy && !o.cancelled && !o.tracking && stepIdx < Math.max(0, o.steps.findIndex((x) => /ready|ship|complete/i.test(x))) ? `<p class="ship-by" style="margin:16px 0 0">📦 Expected to ship by <strong>${esc(fmtDay(o.shipBy))}</strong></p>` : ''}
               ${o.paymentInstructions && !o.cancelled ? `<div class="notice info" style="margin-top:18px">${esc(o.paymentInstructions)}</div>` : ''}
               ${o.tracking ? `<div class="notice ok" style="margin-top:18px">🚚 Shipped${o.tracking.carrier ? ` with ${esc(o.tracking.carrier)}` : ''}. Tracking number: <strong>${esc(o.tracking.number)}</strong>
                 ${o.tracking.url ? `<div style="margin-top:10px"><a class="btn small" href="${esc(o.tracking.url)}" target="_blank" rel="noopener">Track the package</a></div>` : ''}</div>` : ''}
@@ -101,6 +102,8 @@
                   <div style="font-weight:800;margin-bottom:6px">${esc(r.name)}</div>
                   <div class="star-input" role="radiogroup" aria-label="Rating">${[1, 2, 3, 4, 5].map((n) => `<label><input type="radio" name="rating-${esc(r.productId)}" value="${n}" ${n === 5 ? 'checked' : ''}><span aria-hidden="true">★</span><span class="sr-only">${n} star${n > 1 ? 's' : ''}</span></label>`).join('')}</div>
                   <div class="field"><textarea rows="3" maxlength="2000" placeholder="What did you like? (optional)" aria-label="Your review"></textarea></div>
+                  ${s.store.allowReviewPhotos ? `<div class="field review-photo-field"><label class="btn secondary small file-btn">📷 Add a photo (optional)<input type="file" accept="image/jpeg,image/png,image/webp" class="sr-only" data-photo></label>
+                    <div class="photo-preview hidden"><img alt="Your photo"><button type="button" class="link-btn" data-unphoto>Remove</button></div></div>` : ''}
                   <div class="form-msg"></div>
                   <button class="btn small">Send review</button>
                 </form>`).join('')}
@@ -133,13 +136,40 @@
         const btn = f.querySelector('button');
         btn.disabled = true;
         try {
-          await api(`/api/orders/${encodeURIComponent(id)}/reviews`, { method: 'POST', body: { t, productId: f.dataset.product, rating: Number(f.querySelector('input:checked').value), text: f.querySelector('textarea').value } });
+          const fd = new FormData();
+          fd.append('t', t);
+          fd.append('productId', f.dataset.product);
+          fd.append('rating', f.querySelector('input[type=radio]:checked').value);
+          fd.append('text', f.querySelector('textarea').value);
+          const photo = f.querySelector('[data-photo]')?.files[0];
+          if (photo) fd.append('photo', photo);
+          btn.textContent = photo ? 'Sending (with photo)…' : 'Sending…';
+          await api(`/api/orders/${encodeURIComponent(id)}/reviews`, { method: 'POST', body: fd });
           f.outerHTML = '<p class="ok-text">✓ Thank you! Your review will appear once we check it.</p>';
         } catch (err) {
           f.querySelector('.form-msg').innerHTML = `<div class="notice error">${esc(err.message)}</div>`;
           btn.disabled = false;
+          btn.textContent = 'Send review';
         }
       }));
+      // Show the picked photo before sending.
+      document.querySelectorAll('.review-form [data-photo]').forEach((input) => {
+        const f = input.closest('form');
+        const box = f.querySelector('.photo-preview');
+        input.addEventListener('change', () => {
+          const file = input.files[0];
+          f.querySelector('.form-msg').innerHTML = '';
+          if (file && file.size > 12 * 1024 * 1024) {
+            f.querySelector('.form-msg').innerHTML = '<div class="notice error">That photo is too big (12 MB at most).</div>';
+            input.value = '';
+          }
+          const ok = input.files[0];
+          if (box.querySelector('img').src.startsWith('blob:')) URL.revokeObjectURL(box.querySelector('img').src);
+          box.querySelector('img').src = ok ? URL.createObjectURL(ok) : '';
+          box.classList.toggle('hidden', !ok);
+        });
+        f.querySelector('[data-unphoto]').addEventListener('click', () => { input.value = ''; input.dispatchEvent(new Event('change')); });
+      });
       if ($('#acct-box')) accountBox();
       $('#pay')?.addEventListener('click', async (e) => {
         e.target.disabled = true;

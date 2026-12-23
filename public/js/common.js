@@ -45,6 +45,25 @@ export function getSettings() {
   return settingsPromise;
 }
 
+// "Ships by" date for a turnaround of `days` working days, as text such as
+// "Tue, Jan 6". Same arithmetic as lib/leadtime.js on the server.
+export function shipByDate(s, days, { rush = false } = {}) {
+  const lead = s.leadTime || {};
+  const day = (iso) => { const [y, m, d] = iso.split('-').map(Number); return new Date(y, m - 1, d, 12); };
+  const now = new Date();
+  let d = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12);
+  if (lead.closedUntil && day(lead.closedUntil) > d) d = day(lead.closedUntil);
+  const working = (x) => lead.weekends || (x.getDay() !== 0 && x.getDay() !== 6);
+  let n = Math.max(0, Math.round((Number(days) || 0) + (rush ? 0 : lead.extraDays || 0)));
+  while (n > 0) { d.setDate(d.getDate() + 1); if (working(d)) n -= 1; }
+  while (!working(d)) d.setDate(d.getDate() + 1);
+  return fmtDay(d);
+}
+export function fmtDay(d) {
+  const date = typeof d === 'string' ? new Date(`${d}T12:00:00`) : d;
+  return date.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+}
+
 export function money(v, settings) {
   const g = settings.general;
   try {
@@ -249,6 +268,16 @@ function footer(s) {
         <li><a href="/terms">Terms &amp; policies</a></li>
       </ul>
     </div>
+    ${s.newsletter?.enabled ? `<div class="news-signup">
+      <div><h2>${esc(s.newsletter.title)}</h2><p>${esc(s.newsletter.text)}</p></div>
+      <form id="news-form" novalidate>
+        <label class="sr-only" for="news-email">Email address</label>
+        <input id="news-email" type="email" autocomplete="email" placeholder="you@example.com" required>
+        <input class="hp" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">
+        <button class="btn" type="submit">${esc(s.newsletter.buttonText || 'Sign up')}</button>
+        <div class="news-out" role="status"></div>
+      </form>
+    </div>` : ''}
     <div class="fine">© ${new Date().getFullYear()} ${esc(g.siteName)}</div>
   </div></footer>`;
 }
@@ -304,6 +333,21 @@ export async function initPage(active, { waitFor } = {}) {
   else document.body.insertAdjacentHTML('afterbegin', header(s, active));
   document.body.insertAdjacentHTML('beforeend', footer(s));
   updateCartCount();
+  $('#news-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.currentTarget;
+    const out = f.querySelector('.news-out');
+    const email = $('#news-email').value.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { out.textContent = 'Please enter a valid email address.'; return; }
+    f.querySelector('button').disabled = true;
+    try {
+      await api('/api/subscribe', { method: 'POST', body: { email, website: f.querySelector('.hp').value } });
+      f.innerHTML = '<p class="ok-text" style="margin:0">✓ Thanks! You\'re on the list.</p>';
+    } catch (err) {
+      out.textContent = err.message;
+      f.querySelector('button').disabled = false;
+    }
+  });
   const toggle = $('#nav-toggle');
   toggle?.addEventListener('click', () => {
     const open = $('#site-nav').classList.toggle('open');

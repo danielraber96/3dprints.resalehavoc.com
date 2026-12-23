@@ -77,7 +77,7 @@
   </main>
 
   <script type="module">
-    import { initPage, esc, money, addToCart, toast, swatchColor, galleryHtml, wireGalleries, $ } from '/js/common.js';
+    import { initPage, esc, money, addToCart, toast, swatchColor, galleryHtml, wireGalleries, shipByDate, $ } from '/js/common.js';
 
     // The 3D library is large: start downloading it now, but show the page's
     // text first instead of waiting for it.
@@ -93,7 +93,7 @@
     } else if (s) {
       $('#title').textContent = k.heading;
       $('#intro').textContent = k.intro;
-      $('#note').textContent = k.note;
+      $('#note').textContent = `📦 Order today, ships by ${shipByDate(s, s.pricing.standardTurnaroundDays)}. ${k.note}`;
       const gal = k.showGallery ? galleryHtml(k.gallery) : '';
       if (gal) {
         $('#kc-gallery-grid').innerHTML = gal;

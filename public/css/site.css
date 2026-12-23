@@ -115,6 +115,15 @@ p { margin: 0 0 1em; }
 .site-footer a { color: var(--muted); text-decoration: none; }
 .site-footer a:hover { color: var(--text); text-decoration: underline; }
 .site-footer ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
+/* Email sign-up, along the bottom of the footer. */
+.news-signup { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr minmax(260px, 420px); gap: 18px; align-items: center; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 20px 22px; }
+.news-signup p { margin: 0; }
+.news-signup form { display: flex; gap: 8px; flex-wrap: wrap; }
+.news-signup input[type=email] { flex: 1 1 180px; }
+.news-out { flex-basis: 100%; font-size: .9rem; color: var(--text); }
+.news-out:empty { display: none; }
+.hp { position: absolute; left: -9999px; width: 1px; height: 1px; opacity: 0; }
+@media (max-width: 720px) { .news-signup { grid-template-columns: 1fr; } }
 .site-footer .fine { grid-column: 1 / -1; border-top: 1px solid var(--border); padding-top: 18px; font-size: .85rem; }
 .socials { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
 .socials a { border: 1px solid var(--border); border-radius: 999px; padding: 4px 12px; font-size: .85rem; font-weight: 700; }
@@ -453,3 +462,11 @@ fieldset.addr .field { margin-bottom: 10px; }
 .order-row .muted { font-size: .88rem; }
 .danger-zone { border-color: color-mix(in srgb, #c0392b 35%, var(--border)); }
 .link-btn { background: none; border: 0; padding: 0; font: inherit; color: var(--primary); text-decoration: underline; cursor: pointer; }
+
+/* Customers' photos on reviews */
+.review-photos { grid-template-columns: repeat(auto-fill, minmax(110px, 140px)); margin: 10px 0 6px; }
+.review-photo-field { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.file-btn { cursor: pointer; }
+.file-btn:focus-within { outline: 3px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: 2px; }
+.photo-preview { display: flex; align-items: center; gap: 10px; }
+.photo-preview img { width: 64px; height: 64px; object-fit: cover; border-radius: var(--r-sm); }

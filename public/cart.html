@@ -41,6 +41,7 @@
             <div class="field hidden" id="acct-pass-row" style="margin:10px 0 0"><label for="acct-pass">Choose a password (8 characters or more)</label><input id="acct-pass" type="password" autocomplete="new-password"></div>
             <p class="muted" style="font-size:.85rem;margin:8px 0 0">Already have one? <a href="/account?next=/cart">Log in</a></p>
           </div>
+          <label class="check field hidden" id="news-row"><input type="checkbox" id="news"> <span id="news-label"></span></label>
           <label class="check field" id="terms-row"><input type="checkbox" id="terms"> <span>I accept the <a href="/terms" target="_blank">terms &amp; policies</a></span></label>
           <fieldset class="field pay-choice hidden" id="pay-choice">
             <legend>Payment</legend>
@@ -50,17 +51,32 @@
           <p class="muted" style="font-size:.9rem" id="payment-note"></p>
           <div id="form-error"></div>
           <button class="btn block big" id="place" type="submit">Place order</button>
-          <p class="muted" style="text-align:center;font-size:.85rem;margin:10px 0 0">🔒 We only use your details for this order.</p>
+          <p class="muted" style="text-align:center;font-size:.85rem;margin:10px 0 0" id="privacy-note">🔒 We only use your details for this order.</p>
         </form>
       </aside>
     </div>
   </main>
   <script type="module">
-    import { initPage, api, esc, money, getCart, setCart, imgAttrs, addressFieldsHtml, wireAddress, $ } from '/js/common.js';
+    import { initPage, api, esc, money, getCart, setCart, imgAttrs, addressFieldsHtml, wireAddress, fmtDay, toast, $ } from '/js/common.js';
 
     $('#address-row').innerHTML = addressFieldsHtml('Shipping address');
     const addr = wireAddress();
     const shipTo = addr.get;
+
+    // From a cart reminder email: put the saved cart back.
+    const q = new URLSearchParams(location.search);
+    let restored = 0;
+    if (q.get('restore')) {
+      try {
+        const r = await api(`/api/cart/restore/${encodeURIComponent(q.get('restore'))}?t=${encodeURIComponent(q.get('t') || '')}`);
+        const cart = getCart();
+        const have = new Set(cart.map((i) => JSON.stringify(i)));
+        const add = r.items.filter((i) => !have.has(JSON.stringify(i)));
+        setCart([...cart, ...add]);
+        restored = add.length || -1;
+      } catch { restored = -2; }
+      history.replaceState(null, '', '/cart');
+    }
 
     const accountReq = api('/api/account').catch(() => ({}));
     const s = await initPage('cart', { waitFor: accountReq });
@@ -69,6 +85,26 @@
       $('#phone-opt').classList.toggle('hidden', c.requirePhone);
       $('#notes-row').classList.toggle('hidden', !s.store.allowOrderNotes);
       $('#terms-row').classList.toggle('hidden', !c.termsCheckboxRequired);
+      if (restored === -2) toast('That cart link has expired, sorry.', 4000);
+      else if (restored) toast('Welcome back! Your cart is ready.', 3000);
+      const n = s.newsletter;
+      if (n?.enabled && n.offerAtCheckout) {
+        $('#news-label').textContent = `Email me about new designs and deals (unsubscribe any time)`;
+        $('#news-row').classList.remove('hidden');
+      }
+      if (s.cartReminders?.enabled) $('#privacy-note').textContent = '🔒 We only use your details for this order (and, if you don\'t finish, one reminder email).';
+      // Save the cart for one reminder email, once there's an email to send it to.
+      let remembered = '';
+      const remember = () => {
+        const email = $('#email').value.trim();
+        const items = getCart();
+        const key = JSON.stringify([email, $('#name').value, items]);
+        if (!s.cartReminders?.enabled || account || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !items.length || key === remembered) return;
+        remembered = key;
+        api('/api/cart/remember', { method: 'POST', body: { email, name: $('#name').value, items } }).catch(() => {});
+      };
+      $('#email').addEventListener('change', remember);
+      $('#name').addEventListener('change', remember);
       const p = s.payments;
       const payMethod = () => (p.card ? (p.allowPayLater ? document.querySelector('input[name=pay]:checked').value : 'card') : 'later');
       function updatePay() {
@@ -79,7 +115,8 @@
       if (p.card && p.allowPayLater) {
         $('#pay-choice').classList.remove('hidden');
         $('#pay-later-label').textContent = p.payLaterLabel || 'Pay later';
-        document.querySelectorAll('input[name=pay]').forEach((r) => r.addEventListener('change', updatePay));
+        // Tax can differ between card (Stripe Tax) and pay later, so re-price.
+        document.querySelectorAll('input[name=pay]').forEach((r) => r.addEventListener('change', () => { updatePay(); refresh(); }));
       }
       let discountCode = s.hasDiscounts ? localStorage.getItem('shop_discount') || '' : '';
       if (s.hasDiscounts) {
@@ -159,7 +196,7 @@
           return;
         }
         try {
-          priced = await api('/api/cart/price', { method: 'POST', body: { items: cart, shippingId: shippingSel?.value, discountCode, giftCardCode } });
+          priced = await api('/api/cart/price', { method: 'POST', body: { items: cart, shippingId: shippingSel?.value, discountCode, giftCardCode, payMethod: payMethod() } });
         } catch (e) {
           $('#items').innerHTML = `<div class="notice error">${esc(e.message)}</div>`;
           return;
@@ -195,9 +232,10 @@
           t.discount ? line(`Discount (${t.discountCode})`, `−${money(t.discount, s)}`, 'discount') : '',
           t.minimumAdjustment ? line(`Minimum order (${money(s.pricing.minimumOrderTotal, s)})`, money(t.minimumAdjustment, s)) : '',
           line(t.shippingName, t.shipping ? money(t.shipping, s) : 'Free'),
-          t.tax ? line(`Tax (${s.pricing.taxRatePercent}%)`, money(t.tax, s)) : '',
+          t.taxByStripe ? line('Tax', '<span class="muted">calculated at payment</span>') : t.tax ? line(`Tax (${s.pricing.taxRatePercent}%)`, money(t.tax, s)) : '',
           t.giftCard ? line(`Gift card (${t.giftCardCode})`, `−${money(t.giftCard, s)}`, 'discount') : '',
-          line('Total', money(t.total, s), 'total'),
+          line(t.taxByStripe ? 'Total before tax' : 'Total', money(t.total, s), 'total'),
+          priced.shipBy ? `<p class="muted ship-by" style="font-size:.9rem;margin:8px 0 0">📦 Ships by <strong>${esc(fmtDay(priced.shipBy))}</strong> if you order today</p>` : '',
           s.shipping.freeShippingOver > 0 && t.shipping > 0 ? `<p class="muted" style="font-size:.85rem">Free shipping on orders over ${money(s.shipping.freeShippingOver, s)}.</p>` : '',
         ].join(''));
         if ($('#discount-msg')) {
@@ -249,6 +287,7 @@
               discountCode,
               giftCardCode,
               payMethod: payMethod(),
+              subscribe: $('#news').checked,
               createAccount: !account && $('#acct-create').checked,
               accountPassword: !account && $('#acct-create').checked ? $('#acct-pass').value : '',
             },

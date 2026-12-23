@@ -28,6 +28,8 @@ const assets = require('./lib/assets');
 const address = require('./lib/address');
 const tracking = require('./lib/tracking');
 const customers = require('./lib/customers');
+const leadtime = require('./lib/leadtime');
+const marketing = require('./lib/marketing');
 const QRCode = require('qrcode');
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -177,7 +179,10 @@ function publicSettings() {
   s.hasDiscounts = s.discounts.some((d) => d.enabled);
   delete s.discounts;
   delete s.backups;
+  s.cartReminders = { enabled: s.cartReminders.enabled && mailer.ready(settings().notifications) };
   s.home.reviews = s.home.showReviews ? s.home.reviews : [];
+  // For "Ships by" dates: extra days while the print queue is busy.
+  s.leadTime = leadtime.info(settings(), store.get().orders);
   return s;
 }
 
@@ -226,7 +231,7 @@ function publicProduct(p) {
   }
   out.inStock = p.stock == null || p.stock > 0;
   const reviews = store.get().reviews.filter((r) => r.productId === p.id && r.approved);
-  out.reviews = reviews.slice(0, 50).map((r) => ({ name: r.name, rating: r.rating, text: r.text, reply: r.reply || '', createdAt: r.createdAt }));
+  out.reviews = reviews.slice(0, 50).map((r) => ({ name: r.name, rating: r.rating, text: r.text, reply: r.reply || '', createdAt: r.createdAt, photo: r.photo || '' }));
   out.rating = reviews.length ? Math.round((reviews.reduce((a, r) => a + r.rating, 0) / reviews.length) * 10) / 10 : null;
   out.reviewCount = reviews.length;
   // Only a view-only preview link is public; the model file itself never is.
@@ -421,12 +426,13 @@ async function priceItems(items) {
 
 // A few per hour from one address, to keep spam down.
 const formHits = new Map();
-function rateLimit(req, max = 5, message = 'Thanks! We already got your messages. Please try again in an hour.') {
+function rateLimit(req, max = 5, message = 'Thanks! We already got your messages. Please try again in an hour.', bucket = 'forms') {
   const now = Date.now();
-  const list = (formHits.get(req.ip) || []).filter((t) => now - t < 3600000);
+  const key = `${bucket}:${req.ip}`;
+  const list = (formHits.get(key) || []).filter((t) => now - t < 3600000);
   if (list.length >= max) throw new HttpError(429, message);
   list.push(now);
-  formHits.set(req.ip, list);
+  formHits.set(key, list);
 }
 const cleanText = (v, max) => String(v || '').replace(/\r/g, '').trim().slice(0, max);
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -722,7 +728,19 @@ app.post('/api/quote-requests', (req, res) => {
 
 // From the order page: one review per product per order, once the order
 // has reached one of the review statuses. Shown after you approve it.
-app.post('/api/orders/:id/reviews', (req, res) => {
+const reviewPhoto = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 12 * 1024 * 1024, files: 1 },
+  fileFilter: (req, file, cb) => {
+    const ok = /^image\/(jpeg|png|webp|heic|heif|avif)$/.test(file.mimetype);
+    cb(ok ? null : new HttpError(400, 'The photo must be a JPG, PNG, WEBP or HEIC picture.'), ok);
+  },
+}).single('photo');
+
+app.post('/api/orders/:id/reviews', (req, res, next) => reviewPhoto(req, res, (err) => {
+  if (err?.code === 'LIMIT_FILE_SIZE') return next(new HttpError(400, 'That photo is too big (12 MB at most).'));
+  return next(err);
+}), wrap(async (req, res) => {
   const o = findOrderFor(req);
   const s = settings();
   if (!s.store.allowProductReviews || !(s.store.reviewAfterStatuses || []).includes(o.status)) throw new HttpError(409, 'Reviews open once your order is ready.');
@@ -737,14 +755,114 @@ app.post('/api/orders/:id/reviews', (req, res) => {
   const parts = o.customer.name.split(/\s+/);
   const name = cleanText(req.body.name, 60) || `${parts[0]}${parts[1] ? ` ${parts[1][0]}.` : ''}`;
   const r = { id: store.newId(8), createdAt: new Date().toISOString(), orderId: o.id, orderNumber: o.number, productId, rating, text, name, approved: false };
+  if (req.file) {
+    if (!s.store.allowReviewPhotos) throw new HttpError(400, 'Photos can\'t be added to reviews.');
+    rateLimit(req, 10, 'Too many photos from here. Please try again later.', 'photos');
+    try {
+      r.photo = `/media/${await images.savePhoto(req.file.buffer, `review-${r.id}`)}`;
+    } catch (e) {
+      console.error('Review photo failed:', e.message);
+      throw new HttpError(400, 'We couldn\'t read that photo. Try a JPG or PNG, or send the review without it.');
+    }
+  }
+  // Another review may have arrived while the photo was saved.
+  if (d.reviews.some((x) => x.orderId === o.id && x.productId === productId)) throw new HttpError(409, 'You already reviewed this product. Thank you!');
   d.reviews.unshift(r);
   store.save();
   if (s.notifications.emailNewReviews) {
     const p = d.products.find((x) => x.id === productId);
-    mailer.sendAdminNotice(s, { subject: `new ${rating}-star review of ${p?.name || 'a product'}`, text: `${'★'.repeat(rating)}${'☆'.repeat(5 - rating)} from ${name} (order ${o.number}):\n\n${text || '(no text)'}\n\nApprove or hide it in Admin > Inbox.` }).catch((e) => console.error('Email failed:', e.message));
+    mailer.sendAdminNotice(s, { subject: `new ${rating}-star review of ${p?.name || 'a product'}`, text: `${'★'.repeat(rating)}${'☆'.repeat(5 - rating)} from ${name} (order ${o.number}):\n\n${text || '(no text)'}${r.photo ? '\n\nWith a photo.' : ''}\n\nApprove or hide it in Admin > Inbox.` }).catch((e) => console.error('Email failed:', e.message));
   }
   res.json({ ok: true });
+}));
+
+// ---------- cart reminders and the email list ----------
+
+// The cart page sends the cart once a valid email is typed at checkout, so
+// one reminder can go out if the order isn't finished.
+app.post('/api/cart/remember', (req, res) => {
+  const s = settings();
+  if (!s.cartReminders.enabled || !mailer.ready(s.notifications)) return res.json({ ok: false });
+  const email = cleanText(req.body.email, 200);
+  if (!EMAIL_RE.test(email)) throw new HttpError(400, 'Enter a valid email address.');
+  const items = Array.isArray(req.body.items) ? req.body.items.slice(0, 100) : [];
+  if (!items.length || JSON.stringify(items).length > 100000) return res.json({ ok: false });
+  rateLimit(req, 60, 'Too many updates. Please try again later.', 'cart');
+  const r = marketing.rememberCart(store.get(), { email, name: cleanText(req.body.name, 200), items }, () => store.newId(10));
+  store.save();
+  res.json({ ok: Boolean(r) });
 });
+
+// The link in a reminder: the saved cart, to put back in the browser.
+app.get('/api/cart/restore/:id', (req, res) => {
+  const d = store.get();
+  const r = d.cartReminders.find((x) => x.id === req.params.id);
+  if (!r || !marketing.checkRestore(d.sessionSecret, r.id, req.query.t)) throw new HttpError(404, 'That cart link has expired.');
+  if (!r.clickedAt) { r.clickedAt = new Date().toISOString(); store.save(); }
+  res.json({ items: r.items || [] });
+});
+
+app.post('/api/subscribe', (req, res) => {
+  assertOpen();
+  const s = settings();
+  if (!s.newsletter.enabled) throw new HttpError(403, 'Sign-ups are closed right now.');
+  // A hidden field people never fill in; bots often do.
+  if (req.body.website) return res.json({ ok: true });
+  const email = cleanText(req.body.email, 200);
+  if (!EMAIL_RE.test(email)) throw new HttpError(400, 'Enter a valid email address.');
+  rateLimit(req, 10, 'Too many sign-ups from here. Please try again later.', 'subscribe');
+  marketing.subscribe(store.get(), email, { source: 'footer' });
+  store.save();
+  res.json({ ok: true });
+});
+
+app.post('/api/unsubscribe', (req, res) => {
+  const d = store.get();
+  const email = marketing.norm(req.body.e);
+  if (!email || !marketing.checkUnsub(d.sessionSecret, email, req.body.t)) throw new HttpError(400, 'This unsubscribe link is not valid. Reply to any of our emails and we\'ll take you off the list.');
+  marketing.unsubscribe(d, email);
+  store.save();
+  res.json({ ok: true, email });
+});
+
+async function sendCartReminders() {
+  const s = settings();
+  const c = s.cartReminders;
+  const d = store.get();
+  if (marketing.tidy(d)) store.save();
+  if (!c.enabled || !mailer.ready(s.notifications)) return;
+  const base = s.general.publicUrl || '';
+  if (!base) return;
+  const code = c.discountCode ? findDiscount(s, d.orders, c.discountCode, 1e9) : { discount: null };
+  for (const r of marketing.due(d, c.sendAfterHours)) {
+    // Mark first, so a slow or failed email is never sent twice.
+    r.sentAt = new Date().toISOString();
+    store.save();
+    let priced = [];
+    try { ({ priced } = await priceItems(r.items)); } catch { /* nothing left to show */ }
+    if (!priced.length) continue;
+    const link = `${base}/cart?restore=${encodeURIComponent(r.id)}&t=${marketing.restoreToken(d.sessionSecret, r.id)}`;
+    const unsub = marketing.unsubLink(base, d.sessionSecret, r.email);
+    const h = mailer.escapeHtml;
+    const offer = code.discount ? `Use the code ${code.discount.code} for ${code.discount.type === 'percent' ? `${code.discount.value}%` : mailer.money(s, code.discount.value)} off.` : '';
+    const rows = priced.map((i) => `<tr><td style="padding:6px 0;border-bottom:1px solid #eee">${i.quantity} × ${h(payments.itemTitle(i))}</td><td style="padding:6px 0;border-bottom:1px solid #eee;text-align:right">${h(mailer.money(s, i.lineTotal))}</td></tr>`).join('');
+    try {
+      await mailer.sendCustomer(s, {
+        to: r.email,
+        subject: c.subject,
+        heading: c.heading,
+        introHtml: `${r.name ? `Hi ${h(r.name.split(/\s+/)[0])}, ` : ''}${h(c.message)}${offer ? `<br><br><strong>${h(offer)}</strong>` : ''}`,
+        body: `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse">${rows}</table>`,
+        button: { label: 'Back to my cart', url: link },
+        footnote: `You're getting this one reminder because you started checking out at ${h(s.general.siteName)}. <a href="${h(unsub)}" style="color:inherit">Unsubscribe</a>`,
+        text: `${c.heading}\n\n${c.message}${offer ? `\n\n${offer}` : ''}\n\n${priced.map((i) => `${i.quantity} x ${payments.itemTitle(i)}: ${mailer.money(s, i.lineTotal)}`).join('\n')}\n\nBack to your cart: ${link}\n\nUnsubscribe: ${unsub}`,
+        headers: { 'List-Unsubscribe': `<${unsub}>` },
+      });
+    } catch (e) {
+      console.error('Cart reminder failed:', e.message);
+    }
+  }
+}
 
 // ---------- orders and payments ----------
 
@@ -785,10 +903,15 @@ function pricedTotals(s, priced, body) {
   const { discount, error } = findDiscount(s, store.get().orders, body.discountCode, subtotal);
   const gc = s.giftCards.enabled ? giftcards.usable(store.get(), body.giftCardCode) : {};
   const grams = itemsGrams(s, goods);
-  const totals = orderTotals(s, goods.map((i) => i.lineTotal), body.shippingId, discount, grams, {
+  // With Stripe Tax, card payments get their tax from Stripe (by address)
+  // instead of the flat rate.
+  const stripeTax = payments.enabled(s) && s.payments.stripeCalculatesTax && !(s.payments.allowPayLater && body.payMethod === 'later');
+  const rates = stripeTax ? { ...s, pricing: { ...s.pricing, taxRatePercent: 0 } } : s;
+  const totals = orderTotals(rates, goods.map((i) => i.lineTotal), body.shippingId, discount, grams, {
     exempt, physical: goods.length > 0, credit: gc.card ? { code: gc.card.code, balance: gc.card.balance } : null,
   });
   totals.weightKg = Math.round(parcelKg(s, grams) * 100) / 100;
+  if (stripeTax && totals.total > 0) totals.taxByStripe = true;
   if (gc.card) totals.giftCardBalance = gc.card.balance;
   return { totals, discountError: error || '', giftCardError: gc.error || '', grams };
 }
@@ -799,7 +922,7 @@ app.post(
     const s = settings();
     const { priced, problems } = await priceItems(req.body.items);
     const { totals, discountError, giftCardError, grams } = pricedTotals(s, priced, req.body);
-    res.json({ items: priced, problems, totals, discountError, giftCardError, shippingOptions: shippingOptions(s, grams) });
+    res.json({ items: priced, problems, totals, discountError, giftCardError, shippingOptions: shippingOptions(s, grams), shipBy: leadtime.forItems(s, store.get().orders, priced) });
   })
 );
 
@@ -883,6 +1006,12 @@ function markPaid(order, session, base) {
   order.payment.amount = (session.amount_total || 0) / 100;
   order.payment.paymentIntent = typeof session.payment_intent === 'string' ? session.payment_intent : session.payment_intent?.id || '';
   order.payment.sessionId = session.id;
+  if (order.totals.taxByStripe && session.total_details) {
+    // The tax Stripe worked out for the customer's address.
+    order.totals.tax = money((session.total_details.amount_tax || 0) / 100);
+    order.totals.total = money(order.totals.total + order.totals.tax);
+    order.totals.taxByStripe = 'done';
+  }
   if (wasExpired) {
     // Paid at the last moment after we gave up on it: take the stock again.
     const d = store.get();
@@ -969,6 +1098,7 @@ app.post(
       ...(me || newAccount ? { customerId: (me || newAccount).id } : {}),
       items: priced.map((i) => (i.type === 'keychain' ? { ...i, dims: keychain.dimsFrom(s.keychains, i) } : i)),
       totals,
+      shipBy: leadtime.forItems(s, d.orders, priced),
       payment: { method: card ? 'card' : totals.total > 0 ? 'invoice' : totals.giftCard > 0 ? 'giftcard' : 'none', status: card ? 'unpaid' : totals.total > 0 ? 'due' : 'paid' },
       tracking: { carrier: '', number: '', url: '' },
       notes: s.store.allowOrderNotes ? String(req.body.notes || '').slice(0, 4000) : '',
@@ -976,6 +1106,8 @@ app.post(
       history: [{ at: new Date().toISOString(), status: card ? s.orders.awaitingPaymentStatus : s.orders.defaultStatus }],
     };
     d.orders.unshift(order);
+    marketing.cartOrdered(d, customer.email, order.id);
+    if (req.body.subscribe && s.newsletter.enabled && s.newsletter.offerAtCheckout) marketing.subscribe(d, customer.email, { name: customer.name, source: 'checkout' });
     if (newAccount) {
       d.customers.push(newAccount);
       customers.signIn(req, res, store.get().sessionSecret, newAccount);
@@ -1052,6 +1184,7 @@ function publicOrder(o) {
     customer: { name: o.customer.name, address: o.customer.address },
     items: o.items.map((i) => ({ title: payments.itemTitle(i), detail: payments.itemDetail(i), quantity: i.quantity, lineTotal: i.lineTotal, type: i.type, ...(i.codes?.length ? { codes: i.codes } : {}) })),
     totals: o.totals,
+    shipBy: o.shipBy || '',
     payment: { method: o.payment?.method || 'invoice', status: o.payment?.status || 'due', refunded: o.payment?.refunded || 0 },
     canPay: o.payment?.method === 'card' && o.payment.status === 'unpaid' && payments.enabled(s),
     paymentInstructions: o.payment?.status === 'due' ? s.checkout.paymentInstructions : '',
@@ -1703,6 +1836,27 @@ app.delete('/api/admin/customers/:id', (req, res) => {
 
 // ---------- gift cards ----------
 
+app.get('/api/admin/subscribers', (req, res) => {
+  const d = store.get();
+  const sent = d.cartReminders.filter((r) => r.sentAt);
+  res.json({
+    subscribers: d.subscribers,
+    unsubscribed: d.emailOptOuts.length,
+    reminders: { sent: sent.length, clicked: sent.filter((r) => r.clickedAt).length, ordered: sent.filter((r) => r.orderId).length, waiting: d.cartReminders.filter((r) => !r.sentAt && !r.doneAt).length },
+  });
+});
+app.get('/api/admin/subscribers.csv', (req, res) => {
+  res.set('Content-Disposition', `attachment; filename="email-list-${leadtime.today()}.csv"`);
+  res.type('text/csv').send(marketing.subscribersCsv(store.get()));
+});
+app.delete('/api/admin/subscribers/:email', (req, res) => {
+  const d = store.get();
+  const e = marketing.norm(req.params.email);
+  d.subscribers = d.subscribers.filter((x) => x.email !== e);
+  store.save();
+  res.json({ ok: true });
+});
+
 app.get('/api/admin/giftcards', (req, res) => res.json(store.get().giftCards));
 
 app.post('/api/admin/giftcards', (req, res) => {
@@ -1776,11 +1930,17 @@ app.put('/api/admin/reviews/:id', (req, res) => {
   if (!r) return res.status(404).json({ error: 'Review not found.' });
   if (typeof req.body.approved === 'boolean') r.approved = req.body.approved;
   if (typeof req.body.reply === 'string') r.reply = req.body.reply.slice(0, 2000);
+  if (req.body.removePhoto && r.photo) {
+    fs.rmSync(path.join(store.MEDIA_DIR, path.basename(r.photo)), { force: true });
+    delete r.photo;
+  }
   store.save();
   res.json(r);
 });
 app.delete('/api/admin/reviews/:id', (req, res) => {
   const d = store.get();
+  const gone = d.reviews.find((x) => x.id === req.params.id);
+  if (gone?.photo) fs.rmSync(path.join(store.MEDIA_DIR, path.basename(gone.photo)), { force: true });
   d.reviews = d.reviews.filter((x) => x.id !== req.params.id);
   store.save();
   res.json({ ok: true });
@@ -1822,7 +1982,7 @@ app.get('/api/admin/queue', (req, res) => {
         orderId: o.id, number: o.number, status: o.status, createdAt: o.createdAt, customer: o.customer.name, n,
         type: i.type, title: payments.itemTitle(i), detail: payments.itemDetail(i), quantity: i.quantity,
         material, color, grams: Math.round(grams * i.quantity), hours: i.type === 'custom' ? Math.round(i.estimate.hours * i.quantity * 10) / 10 : null,
-        dueBy: days ? new Date(Date.parse(o.createdAt) + days * 86400000).toISOString() : null,
+        dueBy: o.shipBy ? `${o.shipBy}T12:00:00` : days ? new Date(Date.parse(o.createdAt) + days * 86400000).toISOString() : null,
         printed: Boolean(i.printed), rush: Boolean(i.options?.rush),
         file: i.type === 'custom' ? `/api/admin/uploads/${encodeURIComponent(i.uploadId)}/download` : i.type === 'keychain' ? `/api/admin/orders/${encodeURIComponent(o.id)}/keychain/${n}?format=3mf` : '',
       });
@@ -2173,6 +2333,7 @@ setInterval(cleanOldUploads, 60000).unref();
 cleanOldUploads();
 setInterval(() => expireUnpaidOrders().catch((e) => console.error(e)), 5 * 60000).unref();
 setInterval(() => backups.daily(settings().backups), 3600000).unref();
+setInterval(() => sendCartReminders().catch((e) => console.error(e)), 10 * 60000).unref();
 backups.daily(settings().backups);
 
 if (require.main === module) {
@@ -2187,5 +2348,8 @@ if (require.main === module) {
     }
   });
 }
+
+// Background jobs, so the tests can run them on demand.
+app.locals.jobs = { sendCartReminders, expireUnpaidOrders };
 
 module.exports = app;

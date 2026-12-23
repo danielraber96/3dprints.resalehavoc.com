@@ -154,6 +154,14 @@ How it works:
 - **Invoices and packing slips**: buttons in each order open a printable page (Print → Save as PDF to email it). Your business address and contact details from Settings → General appear at the top.
 - **Low-stock emails**: when a product's stock drops to the level in Settings → Shop, you get an email.
 
+## Ship-by dates, reminders, the email list, photo reviews and sales tax
+
+- **Ship-by dates**: products, quotes, the keychain designer, the cart and the order confirmation show "Order today, ships by Tue, Jan 6" instead of a number of days. It counts working days from the turnaround in Settings → Pricing, and adds a day for every few pieces waiting in the print queue (**Queue pieces per extra day**, 6 by default; rush prints skip the queue). Going away? Set **Closed until** to the day you're back. Each order keeps the date it was promised, shown in the order and the Print queue.
+- **Cart reminders** (Settings → Cart reminder emails): when someone types their email in the cart and doesn't finish, they get one email a day later (you choose how long) listing their cart, with a button that puts it back. You can include a discount code. Ordering, or clicking unsubscribe, stops it. Needs email set up. Admin → Customers shows how many were sent, how many came back and how many ordered.
+- **Email list** (Settings → Email sign-up): a sign-up box at the bottom of every page and an unticked box in the cart. The list is under Admin → Customers, with a CSV download to import into a newsletter service (Mailchimp, MailerLite, Buttondown and so on). Every marketing email has an unsubscribe link, and one unsubscribe stops reminders and news alike.
+- **Photo reviews**: customers can add a photo to their review. It's resized, turned into WebP and stripped of camera details (such as GPS location). It shows only once you approve the review, and you can remove just the photo in the Inbox. Turn photos off in Settings → Shop.
+- **Sales tax by address** (Settings → Payments → **Stripe calculates tax**): Stripe Tax works out the tax for each customer's shipping address (or billing address for pickup and gift cards) on its payment page, and the order is updated with it once paid. The cart shows "Tax: calculated at payment". Pay-later orders keep the flat rate from Settings → Pricing. Stripe charges about 0.5% per order for this, and it must be set up in Stripe first (see MANUAL-SETUP.md).
+
 ## Shipping by weight
 
 Each delivery option has a base price that covers up to **Included kg**, then **Price per extra kg** for every started kilo above that, and an optional **Max kg** (an envelope option can stop at 0.5 kg, for example). The parcel weight is the products' weights (set on each product), the keychains' weight and the estimated weight of custom prints, plus **Packaging grams**. The cart updates the prices as the cart changes. Options saved before this change keep their flat price until you fill in the new fields.

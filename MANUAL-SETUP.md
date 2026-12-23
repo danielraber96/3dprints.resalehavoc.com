@@ -24,13 +24,15 @@ The code side is done. These steps need your accounts, your DNS or your phone, s
 - [ ] Stripe dashboard → Developers → API keys → copy the **Secret key** into Admin → Settings → Payments (Stripe), turn on **Stripe enabled**, save. (Try test mode first with `sk_test_…` and card 4242 4242 4242 4242.)
 - [ ] Developers → Webhooks → Add endpoint `https://3dshop.resalehavoc.com/api/stripe/webhook` with the events `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.expired`, `charge.refunded`. Copy its signing secret (`whsec_…`) into **Webhook signing secret**.
 - [ ] Settings → Payments → Payment methods in Stripe: turn on **Apple Pay** and **Google Pay** (and Link if you like). Nothing changes in the shop: Stripe's own checkout page shows them to customers whose device supports them.
+- [ ] Optional, sales tax by state: in Stripe, **Tax → Get started**: enter your business address, pick "Physical goods" as the default product tax code, and add a **registration** for each state where you must collect sales tax (at least your own; ask an accountant if unsure). Then turn on **Stripe calculates tax** in Admin → Settings → Payments. Costs about 0.5% per order. Place one test order to see tax appear on Stripe's page.
 - [ ] When ready, switch to the live key (`sk_live_…`) and make a live webhook too (live and test webhooks are separate).
 
 ## 4. Email
 
 - [ ] Pick an email sending service (for example Fastmail, Google Workspace, Zoho, Resend, Postmark, Brevo). Put its SMTP host, port, username and password in Admin → Settings → Email notifications, set **From address** to an address on resalehavoc.com, and press **Send test email**.
 - [ ] So emails don't land in spam: the service gives you DNS records (SPF, DKIM, sometimes a return-path CNAME). Add each one in Cloudflare → resalehavoc.com → DNS → Records, exactly as given (set CNAMEs to **DNS only**, grey cloud). Add a DMARC record too if you don't have one: type TXT, name `_dmarc`, content `v=DMARC1; p=none; rua=mailto:you@yourdomain`. Use the service's "verify" button afterwards.
-- [ ] Email matters for customer accounts too: welcome and password-reset emails only go out once email is set up.
+- [ ] Email matters for customer accounts too: welcome and password-reset emails only go out once email is set up. The same goes for cart reminder emails (Settings → Cart reminder emails): read the wording, pick the delay, and optionally make a discount code just for it (e.g. COMEBACK10 for 10% off, under Discount codes) and enter it there.
+- [ ] Email list: if you plan to send news, make a free account with a newsletter service (MailerLite, Mailchimp or Buttondown) and import the CSV from Admin → Customers → Download list when you send. Use their unsubscribe handling, and remove anyone who unsubscribes there from the shop's list too.
 - [ ] In Email notifications, choose which emails you want: new orders, low stock, quote requests, new reviews.
 
 ## 5. Shop details
@@ -44,7 +46,8 @@ The code side is done. These steps need your accounts, your DNS or your phone, s
 - [ ] Settings → Orders → **Invoice note** (e.g. thank you, return policy, tax ID if you have one).
 - [ ] Add real photos to the galleries and real customer reviews on the home page (the sample review was removed). Product reviews will now come in through the Inbox.
 - [ ] Customer accounts are on by default (Settings → Customer accounts). Add a line to your privacy policy that customers can make an account, what it stores (name, email, phone, address, orders) and that they can delete it themselves.
-- [ ] Read Settings → Terms & policies and make them match how you actually work (returns, shipping times, privacy).
+- [ ] Read Settings → Terms & policies and make them match how you actually work (returns, shipping times, privacy). Your saved privacy text was not changed automatically: add that you may send one cart reminder and occasional news to people who sign up, each with an unsubscribe link (new installs have this wording already).
+- [ ] Settings → Pricing: check **Standard turnaround days** (it drives the "ships by" dates), **Queue pieces per extra day** (how many pieces you print in a day, roughly), and use **Closed until** when you go away.
 
 ## 6. Search and stats
 
@@ -73,4 +76,4 @@ The code side is done. These steps need your accounts, your DNS or your phone, s
 
 - **Live carrier rates at checkout** (Shippo or EasyPost): needs an account and API key. Shipping is priced by weight with your own prices; labels are bought in Pirate Ship from the export.
 - **Shipping zones** (different prices by state or country): tell me your zones and prices if you want them.
-- **Sales tax by state** (Stripe Tax): needs to be turned on and set up in Stripe first; the shop uses one tax rate for now.
+- **Sending newsletters from the admin**: the shop collects the list; sending goes through a newsletter service, which handles delivery and unsubscribes properly.
