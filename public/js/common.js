@@ -155,6 +155,9 @@ export function swatchColor(name) {
   return '#d9dde4';
 }
 
+// A color code from the settings, or the fallback if it is anything else.
+const hexOr = (c, fallback) => (/^#[0-9a-f]{3,8}$/i.test(String(c || '').trim()) ? String(c).trim() : fallback);
+
 export function applyTheme(s) {
   const a = s.appearance;
   const r = document.documentElement.style;
@@ -221,7 +224,7 @@ function header(s, active) {
   const logo = safeUrl(s.appearance.logoUrl);
   const initial = esc((s.general.siteName || '?').trim().charAt(0).toUpperCase());
   return `
-    ${a.enabled ? `<div class="announcement" style="background:${esc(a.backgroundColor)};color:${esc(a.textColor)}">${esc(a.text)}</div>` : ''}
+    ${a.enabled ? `<div class="announcement" style="background:${hexOr(a.backgroundColor, 'var(--accent)')};color:${hexOr(a.textColor, 'var(--on-accent)')}">${esc(a.text)}</div>` : ''}
     <header class="site-header"><div class="inner">
       <a class="brand" href="/">${logo ? `<img ${imgAttrs(logo, 160)} alt="">` : `<span class="mark" aria-hidden="true">${initial}</span>`}<span>${esc(s.general.siteName)}</span></a>
       <button class="nav-toggle" id="nav-toggle" aria-expanded="false" aria-controls="site-nav">Menu</button>

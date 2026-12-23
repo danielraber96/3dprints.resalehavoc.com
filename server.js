@@ -51,9 +51,10 @@ app.set('trust proxy', process.env.TRUST_PROXY || 'loopback');
 // What pages may load. Scripts and styles are this site's own (plus
 // Cloudflare's analytics script when it is turned on); pictures can come
 // from any https address, because settings accept picture links.
-const CSP = [
+const CSP = () => [
   "default-src 'self'",
-  "script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com",
+  // Inline scripts only if they are exactly the ones in the page files.
+  `script-src 'self' ${assets.scriptHashes().join(' ')} https://static.cloudflareinsights.com`,
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' https: data: blob:",
   "font-src 'self' data:",
@@ -69,7 +70,7 @@ app.use((req, res, next) => {
   res.set('X-Content-Type-Options', 'nosniff');
   res.set('Referrer-Policy', 'same-origin');
   res.set('X-Frame-Options', 'SAMEORIGIN');
-  res.set('Content-Security-Policy', CSP);
+  res.set('Content-Security-Policy', CSP());
   res.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
   if (req.secure) res.set('Strict-Transport-Security', 'max-age=15552000');
   next();
@@ -1139,8 +1140,21 @@ async function sendGiftCard(card) {
 // customer coming back to the site). Safe to call more than once.
 function markPaid(order, session, base) {
   const s = settings();
-  if (!order.payment || order.payment.status === 'paid' || order.payment.status === 'refunded') return false;
-  if (session.payment_status !== 'paid' || session.metadata?.orderId !== order.id) return false;
+  if (!order.payment || session.payment_status !== 'paid' || session.metadata?.orderId !== order.id) return false;
+  if (order.payment.status === 'paid' || order.payment.status === 'refunded') {
+    // Paid a second time through another payment page. Shouldn't happen,
+    // but if it does, say so loudly so it can be refunded.
+    if (session.id && session.id !== order.payment.sessionId && !(order.payment.extraPayments || []).some((x) => x.sessionId === session.id)) {
+      const amount = (session.amount_total || 0) / 100;
+      const pi = typeof session.payment_intent === 'string' ? session.payment_intent : session.payment_intent?.id || '';
+      order.payment.extraPayments = [...(order.payment.extraPayments || []), { sessionId: session.id, paymentIntent: pi, amount, at: new Date().toISOString() }];
+      order.history.push({ at: new Date().toISOString(), status: order.status, note: `Paid twice: a second payment of ${s.general.currencySymbol}${amount.toFixed(2)} came in. Refund it in Stripe (${pi || session.id}).` });
+      store.save();
+      phoneAlert('newOrders', { title: `Order ${order.number} was paid twice`, message: `Refund the second payment of ${mailer.money(s, amount)} in Stripe.`, tags: ['warning'], priority: 5 });
+      mailer.sendAdminNotice(s, { subject: `order ${order.number} was paid twice`, text: `Order ${order.number} received a second card payment of ${mailer.money(s, amount)} (${pi || session.id}). Refund it in the Stripe dashboard.` }).catch((e) => console.error('Email failed:', e.message));
+    }
+    return false;
+  }
   const wasExpired = order.payment.status === 'expired';
   order.payment.status = 'paid';
   order.payment.paidAt = new Date().toISOString();
@@ -1367,23 +1381,34 @@ app.post(
   '/api/orders/:id/pay',
   wrap(async (req, res) => {
     const o = findOrderFor(req);
+    // One payment page at a time per order: a second click (or a second tab)
+    // waits for the first and gets the same page.
+    if (!payLocks.has(o.id)) payLocks.set(o.id, payPage(req, o).finally(() => payLocks.delete(o.id)));
+    res.json(await payLocks.get(o.id));
+  })
+);
+
+const payLocks = new Map(); // order id -> the payment page being made
+async function payPage(req, o) {
+  {
     const s = settings();
     if (!payments.enabled(s) || o.payment?.method !== 'card') throw new HttpError(409, 'This order is not paid by card.');
-    if (o.payment.status === 'paid') return res.json({ paid: true });
+    if (o.payment.status === 'paid') return { paid: true };
     if (o.payment.status !== 'unpaid') throw new HttpError(409, 'This order was cancelled because it was not paid in time. Please place it again.');
     if (o.payment.sessionId) {
       const old = await payments.getSession(s, o.payment.sessionId).catch(() => null);
-      if (old && markPaid(o, old, baseUrl(req))) return res.json({ paid: true });
-      if (old?.status === 'open') return res.json({ paymentUrl: old.url });
+      if (old && markPaid(o, old, baseUrl(req))) return { paid: true };
+      if (old?.status === 'open') return { paymentUrl: old.url };
     }
     const link = orderLink(baseUrl(req), o);
     const session = await payments.createCheckout(s, o, { successUrl: `${link}&session_id={CHECKOUT_SESSION_ID}`, cancelUrl: `${link}&canceled=1` });
+    if (o.payment.sessionId) o.payment.earlierSessions = [...(o.payment.earlierSessions || []), o.payment.sessionId].slice(-20);
     o.payment.sessionId = session.id;
     o.payment.startedAt = new Date().toISOString();
     store.save();
-    res.json({ paymentUrl: session.url });
-  })
-);
+    return { paymentUrl: session.url };
+  }
+}
 
 async function stripeWebhook(req, res) {
   const s = settings();
@@ -2554,6 +2579,6 @@ setInterval(() => {
   for (const [k, v] of attempts) if (!(v.until > Date.now()) && !(v.last > old)) attempts.delete(k);
 }, 600000).unref();
 
-app.locals.jobs = { sendCartReminders, expireUnpaidOrders };
+app.locals.jobs = { markPaid, sendCartReminders, expireUnpaidOrders };
 
 module.exports = app;

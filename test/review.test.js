@@ -261,3 +261,46 @@ test('phone alerts for new orders, with no customer details', async () => {
   const pub = await req('GET', '/api/public/settings', null, { anon: true });
   assert.ok(!JSON.stringify(pub.json).includes('shop-testtopic123'));
 });
+
+test('two "Pay now" clicks at once make one payment page, and a second payment is flagged', async () => {
+  let r = await req('POST', '/api/orders', { items: [vase()], shippingId: 'standard', customer, payMethod: 'card' }, { anon: true });
+  assert.strictEqual(r.status, 200, r.text);
+  const o = store.get().orders.find((x) => x.number === r.json.number);
+  const tok = new URL(r.json.orderUrl).searchParams.get('t');
+  const first = o.payment.sessionId;
+  fake.sessions.get(first).status = 'expired'; // the old page timed out at Stripe
+  const before = fake.sessions.size;
+  const [a, b] = await Promise.all([1, 2].map(() => req('POST', `/api/orders/${o.id}/pay`, { t: tok }, { anon: true })));
+  assert.strictEqual(a.status, 200, a.text);
+  assert.strictEqual(a.json.paymentUrl, b.json.paymentUrl, 'the same page for both');
+  assert.strictEqual(fake.sessions.size, before + 1, 'only one new Stripe page');
+  // Paid on the new page, then somehow on the old one too.
+  fake.pay(o.payment.sessionId);
+  await req('GET', `/api/orders/${o.id}?t=${tok}`, null, { anon: true });
+  assert.strictEqual(o.payment.status, 'paid');
+  // The old page somehow got paid too (its webhook arrives later).
+  alertsGot.length = 0;
+  const old = Object.assign(fake.sessions.get(first), { status: 'complete', payment_status: 'paid', payment_intent: 'pi_second' });
+  assert.strictEqual(app.locals.jobs.markPaid(o, old, 'http://shop.test'), false);
+  assert.strictEqual(o.payment.extraPayments.length, 1);
+  assert.match(o.history.at(-1).note, /Paid twice.*pi_second/);
+  await waitFor(() => alertsGot.some((x) => /paid twice/.test(x.title)));
+  assert.ok(alertsGot.some((x) => /paid twice/.test(x.title)), 'phone alert about it');
+  // The same webhook again isn't counted twice.
+  app.locals.jobs.markPaid(o, old, 'http://shop.test');
+  assert.strictEqual(o.payment.extraPayments.length, 1);
+});
+
+test('color settings must be color codes', async () => {
+  const st = (await req('GET', '/api/admin/settings')).json;
+  const settingsBody = st.settings || st;
+  const bad = structuredClone(settingsBody);
+  bad.phoneAlerts.server = 'https://ntfy.sh'; // the test's own alert server isn't https
+  bad.announcement.backgroundColor = 'red;background:url(https://x.test/a)';
+  let r = await req('PUT', '/api/admin/settings', bad);
+  assert.strictEqual(r.status, 400);
+  assert.match(r.text, /color code/);
+  bad.announcement.backgroundColor = '#123abc';
+  r = await req('PUT', '/api/admin/settings', bad);
+  assert.strictEqual(r.status, 200, r.text);
+});

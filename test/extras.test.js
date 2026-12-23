@@ -219,7 +219,13 @@ test('print queue, invoice and packing slip', async () => {
   assert.match(r.text, /Vase/);
   r = await req('GET', `/api/admin/orders/${o.id}/document?type=slip`);
   assert.strictEqual(r.status, 200);
-  assert.ok(!r.text.includes('<script'), 'printable pages carry no customer-made script');
+  const scripts = r.text.match(/<script[\s\S]*?<\/script>/g) || [];
+  assert.deepStrictEqual(scripts, [`<script>document.getElementById('print-btn').addEventListener('click', () => print());</script>`], 'only the print button script');
+  // The page's security policy allows that script and nothing else inline.
+  const csp = r.headers.get('content-security-policy');
+  assert.ok(!/unsafe-inline/.test(csp.match(/script-src[^;]*/)[0]));
+  const want = require('crypto').createHash('sha256').update("document.getElementById('print-btn').addEventListener('click', () => print());").digest('base64');
+  assert.ok(csp.includes(`'sha256-${want}'`));
   assert.strictEqual((await req('GET', `/api/admin/orders/${o.id}/document?type=invoice`, null, { anon: true })).status, 401);
 });
 

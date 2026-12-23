@@ -206,6 +206,9 @@ Checkout asks for the address in parts (street, apartment, city, state, ZIP, cou
 
 - **Two-step login**: Admin → Account & users → Two-step login. Scan the QR code with an authenticator app, then save the 8 recovery codes it shows. After that, logging in needs your password and a 6-digit code. Another admin can turn it off for someone who lost their phone; on the Mac, `npm run create-admin` resetting a password also turns it off.
 - Changes to the admin are only accepted from the site's own pages (a second layer on top of the login cookie), and pages send a Content-Security-Policy and, over HTTPS, HSTS.
+- The Content-Security-Policy lets browsers run only the site's own script files and the exact inline scripts in its page files (listed by their SHA-256 hash, worked out when the server starts). A script slipped into a page any other way is refused. If you edit a page's script by hand, nothing else is needed: the list updates itself.
+- Clicking "Pay now" twice (or in two tabs) makes one Stripe payment page. If an order is ever paid twice anyway, the order history, a phone alert and an admin email say so, so the extra payment can be refunded in Stripe.
+- Color settings only accept color codes like `#e0562b`.
 - Put Cloudflare Access in front of `/admin` for one more lock (see MANUAL-SETUP.md).
 - Logging out ends that session for good, even if someone copied its cookie; turning two-step login on or off logs out your other devices.
 - Footer sign-ups get a confirmation email first (when email is set up), so nobody can sign up someone else, and only that confirmation undoes an earlier unsubscribe.
