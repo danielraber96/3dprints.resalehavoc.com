@@ -157,7 +157,7 @@ test('cart reminders: one email with the cart, a link back, none after ordering 
   assert.match(m, /Hi Robin/);
   assert.match(m, /2 x Vase/);
   assert.match(m, /COMEBACK for 10% off/);
-  assert.match(m, /List-Unsubscribe:\s+<http:\/\/shop\.test\/unsubscribe\?e=robin%40example\.com&t=[0-9a-f]{32}>/);
+  assert.match(robin()[0], /List-Unsubscribe:\s+<http:\/\/shop\.test\/unsubscribe\?e=robin%40example\.com&t=[0-9a-f]{32}>/);
   // Only once.
   await app.locals.jobs.sendCartReminders();
   assert.strictEqual(robin().length, 1);
@@ -200,9 +200,20 @@ test('cart reminders: one email with the cart, a link back, none after ordering 
 test('email list: sign up, checkout box, admin list and CSV, unsubscribe', async () => {
   let r = await req('POST', '/api/subscribe', { email: 'not-an-email' }, { anon: true });
   assert.strictEqual(r.status, 400);
+  const before = mails.length;
   r = await req('POST', '/api/subscribe', { email: 'Fan@Example.com' }, { anon: true });
   assert.strictEqual(r.status, 200);
-  await req('POST', '/api/subscribe', { email: 'fan@example.com' }, { anon: true });
+  assert.strictEqual(r.json.confirm, true, 'with email set up, sign-ups confirm by email first');
+  assert.ok(!store.get().subscribers.some((x) => x.email === 'fan@example.com'), 'not on the list until confirmed');
+  for (let i = 0; i < 50 && mails.length === before; i++) await new Promise((ok) => setTimeout(ok, 20));
+  const confirmMail = mails.slice(before).find((x) => /^To: fan@example\.com/im.test(x));
+  assert.ok(confirmMail, 'a confirmation email was sent');
+  const link = confirmMail.replace(/=\r?\n/g, '').replace(/=3D/g, '=').match(/\/api\/subscribe\/confirm\?e=[^\s"<]+/)[0].replace(/&amp;/g, '&');
+  // A wrong token does nothing.
+  r = await req('GET', link.replace(/t=\w+/, 't=0000'), null, { anon: true });
+  assert.match(r.headers.get('location'), /subscribed=0/);
+  r = await req('GET', link, null, { anon: true });
+  assert.match(r.headers.get('location'), /subscribed=1/);
   // Bots that fill the hidden field are quietly ignored.
   await req('POST', '/api/subscribe', { email: 'bot@example.com', website: 'spam' }, { anon: true });
   r = await req('POST', '/api/orders', { items: [vase()], shippingId: 'standard', customer: { ...customer, email: 'buyer@example.com', name: '=Buyer' }, payMethod: 'later', subscribe: true }, { anon: true });

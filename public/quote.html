@@ -30,12 +30,14 @@
       <section>
         <div class="dropzone" id="drop" tabindex="0" role="button">
           <div class="icon" aria-hidden="true">🧊</div>
-          <strong>Drop your 3D file here</strong>
+          <strong>Drop your 3D files here</strong>
           <span class="muted">You'll see it in 3D and get a price straight away.</span>
-          <div><span class="btn">Choose a file</span></div>
+          <div><span class="btn">Choose files</span></div>
+          <div class="muted" style="font-size:.85rem;margin-top:6px">One file or several: each part gets its own price.</div>
           <div class="muted" id="drop-hint" style="margin-top:12px;font-size:.88rem"></div>
           <input type="file" id="file" hidden>
         </div>
+        <ul class="parts hidden" id="parts" aria-label="Your files"></ul>
         <div id="viewer-wrap" class="hidden">
           <div class="viewer" id="viewer">
             <div class="loading" id="viewer-loading">Loading model…</div>
@@ -65,6 +67,13 @@
       </section>
 
       <aside class="card" id="options-card">
+        <div class="all-box hidden" id="all-box">
+          <div class="muted" style="font-weight:800">All parts</div>
+          <div class="total-box" id="all-total">—</div>
+          <div class="muted" id="all-note" style="font-size:.9rem"></div>
+          <button class="btn block" id="add-all" style="margin-top:12px">Add all to cart</button>
+          <button class="btn secondary block small" id="same-options" style="margin-top:8px">Use these options for every part</button>
+        </div>
         <h2 style="font-size:1.35rem">Your options</h2>
         <div class="field"><label for="material">Material</label><select id="material"></select><div class="muted" id="material-desc" style="font-size:.85rem;margin-top:4px"></div></div>
         <div class="field"><label>Color</label><div class="swatches" id="colors"></div></div>
@@ -128,7 +137,7 @@
         const openAsk = (e) => {
           e?.preventDefault();
           $('#ask').classList.remove('hidden');
-          $('#ask-file').textContent = upload ? `Your file ${upload.fileName} is sent with the request, with the options you picked.` : 'Have a file? Upload it above first and it is sent with your request.';
+          $('#ask-file').textContent = cur?.upload ? `Your file ${cur.upload.fileName} is sent with the request, with the options you picked.${parts.length > 1 ? ' (Only the part on screen is sent; list the others in your message.)' : ''}` : 'Have a file? Upload it above first and it is sent with your request.';
           $('#ask').scrollIntoView({ behavior: 'smooth' });
           setTimeout(() => $('#ask-name').focus(), 400);
         };
@@ -139,7 +148,7 @@
           $('#ask-error').innerHTML = '';
           $('#ask-send').disabled = true;
           try {
-            await api('/api/quote-requests', { method: 'POST', body: { name: $('#ask-name').value, email: $('#ask-email').value, message: $('#ask-msg').value, uploadId: upload?.uploadId || '', options: upload ? options() : null } });
+            await api('/api/quote-requests', { method: 'POST', body: { name: $('#ask-name').value, email: $('#ask-email').value, message: $('#ask-msg').value, uploadId: cur?.upload?.uploadId || '', options: cur?.upload ? options() : null } });
             $('#ask').innerHTML = '<div class="empty" style="padding:18px"><div class="big-icon">📬</div><h2>Thanks! Your request is in.</h2><p>We will reply by email, usually within a day or two.</p></div>';
           } catch (err) {
             $('#ask-error').innerHTML = `<div class="notice error">${esc(err.message)}</div>`;
@@ -190,22 +199,23 @@
         rush: $('#rush').checked,
       });
 
-      // ----- upload + preview -----
+      // ----- parts: one or more uploaded files, each with its own options -----
+      const MAX_PARTS = 20;
       let viewer = null;
-      let upload = null; // { uploadId, fileName, ext, metrics }
-      let currentFile = null;
-      let lastQuote = null;
+      const parts = []; // { key, file, ext, unit, upload, quote, options, error, busy }
+      let cur = null; // the part on screen, whose options the form shows
+      let partKey = 0;
 
       const showError = (msg) => { $('#upload-error').innerHTML = msg ? `<div class="notice error">${esc(msg)}</div>` : ''; };
 
       function renderStats(m) {
         const fmt = (n, d = 1) => Number(n).toLocaleString(undefined, { maximumFractionDigits: d });
-        $('#stats').innerHTML = [
+        $('#stats').innerHTML = m ? [
           ['Size', `${m.sizeMm.map((v) => fmt(v)).join(' × ')} mm`],
           ['Volume', `${fmt(m.volumeMm3 / 1000, 2)} cm³`],
           ['Surface', `${fmt(m.areaMm2 / 100, 1)} cm²`],
           ['Triangles', fmt(m.triangles, 0)],
-        ].map(([k, v]) => `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('');
+        ].map(([k, v]) => `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('') : '';
       }
 
       // The 3D viewer (and the large 3D library behind it) loads in the
@@ -223,78 +233,177 @@
         viewer.setColor(color);
       }
 
+      // Shows a part's model. Loads run one after another, and a load for a
+      // part that is no longer on screen is skipped.
+      let shownKey = null;
+      let loads = Promise.resolve();
+      function showModel(p, { force = false } = {}) {
+        if (!p.file || (!force && shownKey === p.key)) return;
+        shownKey = p.key;
+        $('#viewer-loading').classList.remove('hidden');
+        loads = loads.then(async () => {
+          if (shownKey !== p.key) return;
+          await ensureViewer().catch(() => {});
+          if (!viewer) throw new Error('No 3D preview');
+          await viewer.load(p.file, p.ext, p.unit);
+          viewer.setColor(color);
+        }).catch(() => toast('The 3D preview could not be shown, but your quote still works.', 4000))
+          .finally(() => { if (shownKey === p.key) $('#viewer-loading').classList.add('hidden'); });
+      }
+
+      function setOptions(o) {
+        $('#material').value = o.materialId;
+        color = o.color;
+        renderColors();
+        $('#infill').value = String(o.infillPercent);
+        $('#layer').value = String(o.layerHeightMm);
+        $('#finish').value = o.finishId;
+        renderFinishDesc();
+        $('#qty').value = o.quantity;
+        $('#supports').checked = o.supports;
+        $('#rush').checked = o.rush;
+      }
+
       function updateKeepNote() {
         const mins = Number(q.unsavedUploadExpiryMinutes);
-        $('#keep-note').textContent = upload && !upload.kept && mins > 0
-          ? `Your file is kept for ${mins} minutes. Add it to your cart${q.allowSavingQuotes ? ' or save the quote' : ''} to keep it longer.`
+        $('#keep-note').textContent = parts.some((p) => p.upload && !p.upload.kept) && mins > 0
+          ? `Your file${parts.length > 1 ? 's are' : ' is'} kept for ${mins} minutes. Add ${parts.length > 1 ? 'them' : 'it'} to your cart${q.allowSavingQuotes && parts.length === 1 ? ' or save the quote' : ''} to keep ${parts.length > 1 ? 'them' : 'it'} longer.`
           : '';
       }
 
-      // Uploads the current file again, quietly. Used when the earlier upload
-      // expired while the visitor was still on the page.
-      async function reupload() {
+      async function uploadPart(p) {
+        p.busy = true;
+        p.error = '';
+        p.quote = null;
+        p.upload = null;
+        drawParts();
+        if (p === cur) showPart();
         const fd = new FormData();
-        fd.append('file', currentFile);
-        fd.append('unit', $('#unit').value);
-        fd.append('options', JSON.stringify(options()));
-        upload = await api('/api/quote/upload', { method: 'POST', body: fd });
+        fd.append('file', p.file);
+        fd.append('unit', p.unit);
+        fd.append('options', JSON.stringify(p.options));
+        try {
+          const res = await api('/api/quote/upload', { method: 'POST', body: fd });
+          if (!parts.includes(p)) return; // removed meanwhile
+          p.upload = res;
+          p.quote = res.quote;
+        } catch (e) {
+          p.error = e.message;
+        }
+        p.busy = false;
+        drawParts();
+        updateKeepNote();
+        if (p === cur) showPart();
+      }
+
+      // Runs fn(uploadId) for a part; if its upload expired and we still have
+      // the file, uploads it again quietly and retries.
+      async function withUpload(p, fn) {
+        try {
+          return await fn(p.upload.uploadId);
+        } catch (e) {
+          if (!/expired/i.test(e.message) || !p.file) throw e;
+          const fd = new FormData();
+          fd.append('file', p.file);
+          fd.append('unit', p.unit);
+          fd.append('options', JSON.stringify(p.options));
+          p.upload = await api('/api/quote/upload', { method: 'POST', body: fd });
+          updateKeepNote();
+          return fn(p.upload.uploadId);
+        }
+      }
+
+      async function addFiles(list) {
+        showError('');
+        const files = [...list];
+        const room = MAX_PARTS - parts.length;
+        if (files.length > room) toast(`Up to ${MAX_PARTS} files at a time.`, 4000);
+        if (cur) cur.options = options();
+        const added = [];
+        const bad = [];
+        for (const file of files.slice(0, Math.max(0, room))) {
+          const ext = file.name.split('.').pop().toLowerCase();
+          if (!exts.includes(ext)) { bad.push(`${file.name}: please upload one of ${exts.map((e) => '.' + e).join(', ')}.`); continue; }
+          if (file.size > q.maxFileSizeMB * 1024 * 1024) { bad.push(`${file.name} is over the ${q.maxFileSizeMB} MB limit.`); continue; }
+          // New parts start with the options on screen: handy when they're all the same.
+          const p = { key: ++partKey, file, ext, unit: cur?.unit || $('#unit').value, options: options(), upload: null, quote: null, error: '', busy: false };
+          parts.push(p);
+          added.push(p);
+        }
+        if (bad.length) showError(bad.join(' '));
+        if (!added.length) return;
+        $('#drop').classList.add('hidden');
+        $('#viewer-wrap').classList.remove('hidden');
+        $('#save-result').innerHTML = '';
+        select(added[0]);
+        // One at a time, so a big batch doesn't swamp the connection.
+        for (const p of added) await uploadPart(p);
+      }
+
+      function select(p) {
+        if (cur && cur !== p && parts.includes(cur)) cur.options = options();
+        cur = p;
+        setOptions(p.options);
+        showPart();
+        drawParts();
+        showModel(p);
+      }
+
+      // Shows the current part: name, units, size, price.
+      function showPart() {
+        const p = cur;
+        $('#file-name').textContent = p.upload?.fileName || p.file?.name || '';
+        $('#unit').value = p.unit;
+        $('#unit').disabled = p.ext === '3mf' || !q.allowUnitSelection;
+        $('#unit').title = p.ext === '3mf' ? '3MF files include their own units' : '';
+        renderStats(p.upload?.metrics);
+        if (p.quote) return showQuote(p.quote);
+        $('#price-area').classList.add('hidden');
+        $('#price-placeholder').classList.remove('hidden');
+        $('#price-placeholder').textContent = p.busy ? 'Measuring your model…' : p.error ? `⚠️ ${p.error}` : 'Upload a model and your price will appear here.';
+      }
+
+      function removePart(p) {
+        parts.splice(parts.indexOf(p), 1);
+        if (cur === p) {
+          cur = null;
+          if (parts.length) select(parts[0]);
+          else {
+            shownKey = null;
+            $('#drop').classList.remove('hidden');
+            $('#viewer-wrap').classList.add('hidden');
+            $('#price-area').classList.add('hidden');
+            $('#price-placeholder').classList.remove('hidden');
+            $('#price-placeholder').textContent = 'Upload a model and your price will appear here.';
+            setStep(1);
+          }
+        }
+        drawParts();
         updateKeepNote();
       }
 
-      // Runs fn(uploadId); if the upload has expired and we still have the file, uploads it again and retries.
-      async function withUpload(fn) {
-        try {
-          return await fn(upload.uploadId);
-        } catch (e) {
-          if (!/expired/i.test(e.message) || !currentFile) throw e;
-          await reupload();
-          return fn(upload.uploadId);
-        }
-      }
-
-      async function handleFile(file) {
-        showError('');
-        const ext = file.name.split('.').pop().toLowerCase();
-        if (!exts.includes(ext)) return showError(`Please upload one of: ${exts.map((e) => '.' + e).join(', ')}.`);
-        if (file.size > q.maxFileSizeMB * 1024 * 1024) return showError(`That file is over the ${q.maxFileSizeMB} MB limit.`);
-        currentFile = file;
-        upload = null;
-        $('#drop').classList.add('hidden');
-        $('#viewer-wrap').classList.remove('hidden');
-        $('#viewer-loading').classList.remove('hidden');
-        $('#file-name').textContent = file.name;
-        $('#stats').innerHTML = '';
-        $('#price-area').classList.add('hidden');
-        $('#price-placeholder').textContent = 'Measuring your model…';
-        $('#price-placeholder').classList.remove('hidden');
-        const unitSelectable = ext !== '3mf' && q.allowUnitSelection;
-        $('#unit').disabled = !unitSelectable;
-        $('#unit').title = ext === '3mf' ? '3MF files include their own units' : '';
-
-        await ensureViewer().catch(() => {});
-        $('#save-result').innerHTML = '';
-
-        const fd = new FormData();
-        fd.append('file', file);
-        fd.append('unit', $('#unit').value);
-        fd.append('options', JSON.stringify(options()));
-
-        const preview = (viewer ? viewer.load(file, ext, $('#unit').value) : Promise.reject(new Error('No 3D preview')))
-          .catch(() => toast('The 3D preview could not be shown, but your quote still works.', 4000))
-          .finally(() => $('#viewer-loading').classList.add('hidden'));
-
-        try {
-          const res = await api('/api/quote/upload', { method: 'POST', body: fd });
-          if (currentFile !== file) return; // a newer file was chosen meanwhile
-          upload = res;
-          updateKeepNote();
-          renderStats(res.metrics);
-          showQuote(res.quote);
-        } catch (e) {
-          showError(e.message);
-          $('#price-placeholder').textContent = 'Upload a model and your price will appear here.';
-        }
-        await preview;
+      // The list of parts, and the total when there are several.
+      function drawParts() {
+        const many = parts.length > 1;
+        $('#parts').classList.toggle('hidden', !many);
+        $('#all-box').classList.toggle('hidden', !many);
+        $('#change-file').textContent = parts.length ? 'Add more files' : 'Choose a file';
+        if (!many) return;
+        $('#parts').innerHTML = parts.map((p) => `<li class="${p === cur ? 'on' : ''}">
+            <button type="button" class="part-pick" data-key="${p.key}" ${p === cur ? 'aria-current="true"' : ''}>
+              <span class="part-name">${esc(p.upload?.fileName || p.file?.name || '')}</span>
+              <span class="part-price">${p.busy ? 'Measuring…' : p.error ? '⚠️ Problem' : p.quote ? `${p.quote.options.quantity} × · ${money(p.quote.lineTotal, s)}${p.quote.fits ? '' : ' · too big'}` : ''}</span>
+            </button>
+            <button type="button" class="part-remove" data-remove="${p.key}" aria-label="Remove ${esc(p.file?.name || 'this file')}">×</button>
+          </li>`).join('');
+        const ready = parts.filter((p) => p.quote && p.quote.fits && p.upload);
+        const waiting = parts.some((p) => p.busy);
+        const total = ready.reduce((a, p) => a + p.quote.lineTotal, 0);
+        $('#all-total').textContent = money(total, s);
+        $('#all-note').textContent = waiting ? 'Still measuring some files…'
+          : ready.length < parts.length ? `${parts.length - ready.length} of ${parts.length} can't be added (see the list).` : `${parts.length} parts. Click a part to change its options.`;
+        $('#add-all').disabled = waiting || !ready.length;
+        $('#add-all').textContent = `Add ${ready.length === parts.length ? 'all ' : ''}${ready.length} part${ready.length === 1 ? '' : 's'} to cart`;
       }
 
       // 1 = upload, 2 = choose options, 3 = added to cart
@@ -308,7 +417,6 @@
 
       function showQuote(qt) {
         setStep(2);
-        lastQuote = qt;
         $('#price-placeholder').classList.add('hidden');
         $('#price-area').classList.remove('hidden');
         $('#total').textContent = money(qt.lineTotal, s);
@@ -316,6 +424,7 @@
         $('#fit-warning').innerHTML = qt.fits ? '' :
           `<div class="notice error">This model is bigger than our build volume (${s.printer.buildVolumeXmm} × ${s.printer.buildVolumeYmm} × ${s.printer.buildVolumeZmm} mm). Check the file units, or contact us about splitting it into parts.${q.allowQuoteRequests ? ' <a href="#ask" id="ask-from-fit">Ask us for a quote</a>' : ''}</div>`;
         $('#add').disabled = !qt.fits;
+        $('#add').textContent = parts.length > 1 ? 'Add this part to cart' : 'Add to cart';
 
         const rows = [];
         if (q.showEstimatedWeight) rows.push(['Estimated weight', `${qt.estimate.grams} g per part`]);
@@ -324,7 +433,7 @@
           const m = Math.round((qt.estimate.hours - h) * 60);
           rows.push(['Estimated print time', `${h ? `${h} h ` : ''}${m} min per part`]);
         }
-        rows.push(['Ships by', shipByDate(s, qt.estimate.turnaroundDays, { rush: $('#rush').checked })]);
+        rows.push(['Ships by', shipByDate(s, qt.estimate.turnaroundDays, { rush: qt.options.rush })]);
         if (q.showPriceBreakdown) {
           const b = qt.breakdown;
           rows.push(['Price per part', money(b.unitPrice, s)]);
@@ -335,33 +444,54 @@
         $('#breakdown').innerHTML = rows.map(([k, v]) => `<tr><td class="muted">${esc(k)}</td><td>${esc(v)}</td></tr>`).join('');
       }
 
+      async function pricePart(p) {
+        p.options = p === cur ? options() : p.options;
+        if (!p.upload) return;
+        const mine = p.seq = (p.seq || 0) + 1;
+        try {
+          const qt = await withUpload(p, (id) => api('/api/quote/price', { method: 'POST', body: { uploadId: id, options: p.options } }));
+          if (mine !== p.seq || !parts.includes(p)) return;
+          p.quote = qt;
+          if (p === cur) showQuote(qt);
+          drawParts();
+        } catch (e) {
+          showError(e.message);
+        }
+      }
+
       let timer;
-      let seq = 0;
       function reprice() {
-        if (!upload) return;
+        if (!cur) return;
+        cur.options = options();
+        const p = cur;
         clearTimeout(timer);
-        timer = setTimeout(async () => {
-          const mine = ++seq;
-          try {
-            const qt = await withUpload((id) => api('/api/quote/price', { method: 'POST', body: { uploadId: id, options: options() } }));
-            if (mine === seq) showQuote(qt);
-          } catch (e) {
-            showError(e.message);
-          }
-        }, 150);
+        timer = setTimeout(() => pricePart(p), 150);
       }
 
       // ----- events -----
       const drop = $('#drop');
+      $('#file').multiple = true;
       drop.addEventListener('click', () => $('#file').click());
       drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') $('#file').click(); });
-      $('#file').addEventListener('change', () => { if ($('#file').files[0]) handleFile($('#file').files[0]); $('#file').value = ''; });
+      $('#file').addEventListener('change', () => { const f = [...$('#file').files]; $('#file').value = ''; if (f.length) addFiles(f); });
       for (const ev of ['dragenter', 'dragover']) document.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add('over'); });
       for (const ev of ['dragleave', 'drop']) document.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove('over'); });
-      document.addEventListener('drop', (e) => { const f = e.dataTransfer?.files?.[0]; if (f) handleFile(f); });
+      document.addEventListener('drop', (e) => { const f = e.dataTransfer?.files; if (f?.length) addFiles(f); });
 
       $('#change-file').addEventListener('click', () => $('#file').click());
-      $('#unit').addEventListener('change', () => currentFile && handleFile(currentFile));
+      $('#parts').addEventListener('click', (e) => {
+        const pick = e.target.closest('[data-key]');
+        const rm = e.target.closest('[data-remove]');
+        if (rm) removePart(parts.find((p) => p.key === Number(rm.dataset.remove)));
+        else if (pick) select(parts.find((p) => p.key === Number(pick.dataset.key)));
+      });
+      $('#unit').addEventListener('change', () => {
+        if (!cur?.file) return;
+        cur.unit = $('#unit').value;
+        cur.options = options();
+        showModel(cur, { force: true });
+        uploadPart(cur);
+      });
       $('#material').addEventListener('change', () => { renderColors(); reprice(); });
       $('#colors').addEventListener('click', (e) => {
         const btn = e.target.closest('button[data-c]');
@@ -380,33 +510,62 @@
       $('#v-wire').addEventListener('click', () => { wire = !wire; viewer?.setWireframe(wire); });
       $('#v-volume').addEventListener('click', () => { vol = !vol; viewer?.showBuildVolume(vol); viewer?.fit(); });
 
+      // Keeps the file and puts the part in the cart.
+      async function cartPart(p) {
+        await withUpload(p, (id) => api('/api/quote/keep', { method: 'POST', body: { uploadId: id } }));
+        p.upload.kept = true;
+        addToCart({ type: 'custom', uploadId: p.upload.uploadId, fileName: p.upload.fileName, quantity: p.options.quantity, options: p.options });
+      }
+
       $('#add').addEventListener('click', async () => {
-        if (!upload || !lastQuote) return;
-        try {
-          await withUpload((id) => api('/api/quote/keep', { method: 'POST', body: { uploadId: id } }));
-        } catch (e) {
-          return showError(e.message);
-        }
-        upload.kept = true;
+        const p = cur;
+        if (!p?.upload || !p.quote) return;
+        p.options = options();
+        try { await cartPart(p); } catch (e) { return showError(e.message); }
         updateKeepNote();
-        const o = options();
-        addToCart({ type: 'custom', uploadId: upload.uploadId, fileName: upload.fileName, quantity: o.quantity, options: o });
-        toast(`🎉 ${upload.fileName} added to your cart`);
+        toast(`🎉 ${p.upload.fileName} added to your cart`);
         setStep(4);
         $('#add').textContent = 'Added ✓ — add again or choose another file';
-        setTimeout(() => { $('#add').textContent = 'Add to cart'; }, 3000);
+        setTimeout(() => { $('#add').textContent = parts.length > 1 ? 'Add this part to cart' : 'Add to cart'; }, 3000);
+      });
+
+      $('#add-all').addEventListener('click', async () => {
+        if (cur) cur.options = options();
+        $('#add-all').disabled = true;
+        let n = 0;
+        const failed = [];
+        for (const p of parts.filter((x) => x.quote && x.quote.fits && x.upload)) {
+          try { await cartPart(p); n += 1; } catch (e) { failed.push(`${p.upload.fileName}: ${e.message}`); }
+        }
+        updateKeepNote();
+        drawParts();
+        if (failed.length) showError(failed.join(' '));
+        if (n) {
+          toast(`🎉 ${n} part${n === 1 ? '' : 's'} added to your cart`);
+          setStep(4);
+        }
+      });
+
+      $('#same-options').addEventListener('click', () => {
+        if (!cur) return;
+        const o = options();
+        // Quantity stays per part; everything else is copied.
+        for (const p of parts) if (p !== cur) { p.options = { ...o, quantity: p.options.quantity }; pricePart(p); }
+        toast('Options copied to every part');
       });
 
       $('#save').addEventListener('click', async () => {
-        if (!upload) return;
+        const p = cur;
+        if (!p?.upload) return;
         try {
-          const res = await withUpload((id) => api('/api/quote/save', { method: 'POST', body: { uploadId: id, options: options() } }));
-          upload.kept = true;
+          p.options = options();
+          const res = await withUpload(p, (id) => api('/api/quote/save', { method: 'POST', body: { uploadId: id, options: p.options } }));
+          p.upload.kept = true;
           updateKeepNote();
           const url = new URL(res.url, location.origin).href;
           history.replaceState(null, '', res.url);
           $('#save-result').innerHTML = `
-            <div class="notice ok">Quote saved. Bookmark this page or keep this link to come back to it:
+            <div class="notice ok">Quote saved${parts.length > 1 ? ` for ${esc(p.upload.fileName)}` : ''}. Bookmark this page or keep this link to come back to it:
               <div style="display:flex;gap:6px;margin-top:8px"><input id="save-link" readonly value="${esc(url)}"><button class="btn small" id="copy-link" type="button">Copy</button></div>
             </div>`;
           $('#copy-link').addEventListener('click', async () => {
@@ -423,37 +582,21 @@
       async function openSaved(id) {
         try {
           const saved = await api(`/api/quote/saved/${encodeURIComponent(id)}`);
-          const o = saved.options;
-          $('#material').value = o.materialId;
-          color = o.color;
-          renderColors();
-          $('#infill').value = String(o.infillPercent);
-          $('#layer').value = String(o.layerHeightMm);
-          $('#finish').value = o.finishId;
-          renderFinishDesc();
-          $('#qty').value = o.quantity;
-          $('#supports').checked = o.supports;
-          $('#rush').checked = o.rush;
-          $('#unit').value = saved.unit;
-          $('#unit').disabled = saved.ext === '3mf' || !q.allowUnitSelection;
-
-          upload = { uploadId: saved.uploadId, fileName: saved.fileName, ext: saved.ext, metrics: saved.metrics, kept: true };
+          const p = {
+            key: ++partKey, file: null, ext: saved.ext, unit: saved.unit, options: saved.options, error: '', busy: false,
+            upload: { uploadId: saved.uploadId, fileName: saved.fileName, ext: saved.ext, metrics: saved.metrics, kept: true }, quote: saved.quote,
+          };
+          parts.push(p);
           $('#drop').classList.add('hidden');
           $('#viewer-wrap').classList.remove('hidden');
-          $('#file-name').textContent = saved.fileName;
-          renderStats(saved.metrics);
-          showQuote(saved.quote);
+          select(p);
           updateKeepNote();
           $('#save-result').innerHTML = '<div class="notice info">This is your saved quote. Prices use our current rates.</div>';
-
-          await ensureViewer().catch(() => {});
           const blob = await fetch(`/api/quote/saved/${encodeURIComponent(id)}/file`).then((r) => { if (!r.ok) throw new Error(); return r.blob(); });
-          currentFile = new File([blob], saved.fileName);
-          await (viewer ? viewer.load(currentFile, saved.ext, saved.unit) : Promise.reject(new Error('No 3D preview'))).catch(() => toast('The 3D preview could not be shown, but your quote still works.', 4000));
+          p.file = new File([blob], saved.fileName);
+          if (cur === p) showModel(p);
         } catch (e) {
           showError(e.message || 'This saved quote could not be opened.');
-        } finally {
-          $('#viewer-loading').classList.add('hidden');
         }
       }
 

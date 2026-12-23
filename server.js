@@ -30,6 +30,8 @@ const tracking = require('./lib/tracking');
 const customers = require('./lib/customers');
 const leadtime = require('./lib/leadtime');
 const marketing = require('./lib/marketing');
+const alerts = require('./lib/alerts');
+const feed = require('./lib/feed');
 const QRCode = require('qrcode');
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -138,7 +140,13 @@ function requireAdmin(req, res, next) {
 function currentAdmin(req) {
   const s = req.session;
   if (!s || !s.uid) return null;
-  return store.get().admins.find((a) => a.id === s.uid && a.sessionVersion === s.v) || null;
+  const a = store.get().admins.find((x) => x.id === s.uid && x.sessionVersion === s.v) || null;
+  // A session that logged out stays logged out, even if its cookie was copied.
+  if (a && s.sid && a.loggedOut?.some((x) => x.sid === s.sid)) return null;
+  return a;
+}
+function adminSession(a) {
+  return { uid: a.id, v: a.sessionVersion, sid: crypto.randomBytes(12).toString('hex'), seen: Date.now() };
 }
 
 const USERNAME_RE = /^[\w.@-]{3,64}$/;
@@ -162,6 +170,7 @@ async function newAdmin(username, password) {
 function publicSettings() {
   const s = structuredClone(settings());
   delete s.notifications;
+  delete s.phoneAlerts;
   delete s.security;
   s.materials = s.materials.filter((m) => m.enabled);
   s.finishes = s.finishes.filter((f) => f.enabled);
@@ -198,6 +207,8 @@ function isLoopback(req) {
 }
 
 // ---------- uploads ----------
+
+let activeUploads = 0;
 
 // The size limit follows the admin setting, so read it on each request.
 function quoteUpload(req, res, next) {
@@ -274,6 +285,17 @@ app.get('/api/products/:id', (req, res) => {
 
 app.post(
   '/api/quote/upload',
+  (req, res, next) => {
+    // Before the file is read, so a flood of uploads is turned away cheaply.
+    try { rateLimit(req, 120, 'Too many uploads from your connection. Please try again in an hour.', 'uploads'); } catch (e) { return next(e); }
+    if (activeUploads >= 8) return next(new HttpError(503, 'We are busy measuring other files. Please try again in a moment.'));
+    activeUploads += 1;
+    let done = false;
+    const end = () => { if (!done) { done = true; activeUploads -= 1; } };
+    res.on('finish', end);
+    res.on('close', end);
+    next();
+  },
   quoteUpload,
   wrap(async (req, res) => {
     assertOpen();
@@ -310,7 +332,7 @@ const EXPIRED = 'That upload has expired. Please upload the file again.';
 app.post(
   '/api/quote/price',
   wrap(async (req, res) => {
-    const u = store.get().uploads[req.body.uploadId];
+    const u = getUpload(store.get(), req.body.uploadId);
     if (!u) throw new HttpError(404, EXPIRED);
     res.json(quotePart(settings(), u.metrics, req.body.options || {}));
   })
@@ -328,7 +350,7 @@ function keepUpload(u) {
 
 // Called when a customer adds a custom model to their cart.
 app.post('/api/quote/keep', (req, res) => {
-  const u = store.get().uploads[req.body.uploadId];
+  const u = getUpload(store.get(), req.body.uploadId);
   if (!u) return res.status(404).json({ error: EXPIRED });
   if (keepUpload(u)) store.save();
   res.json({ ok: true });
@@ -337,7 +359,7 @@ app.post('/api/quote/keep', (req, res) => {
 // Save a quote so the customer can come back to it with a link.
 app.post('/api/quote/save', (req, res) => {
   if (!settings().quoting.allowSavingQuotes) return res.status(403).json({ error: 'Saving quotes is turned off.' });
-  const u = store.get().uploads[req.body.uploadId];
+  const u = getUpload(store.get(), req.body.uploadId);
   if (!u) return res.status(404).json({ error: EXPIRED });
   const q = quotePart(settings(), u.metrics, req.body.options || {});
   keepUpload(u);
@@ -348,14 +370,14 @@ app.post('/api/quote/save', (req, res) => {
 
 // Reopen a saved quote. Prices are worked out again with today's settings.
 app.get('/api/quote/saved/:id', (req, res) => {
-  const u = store.get().uploads[req.params.id];
+  const u = getUpload(store.get(), req.params.id);
   if (!u || !u.saved) return res.status(404).json({ error: 'This saved quote has expired or was removed.' });
   res.json({ uploadId: u.id, fileName: u.fileName, ext: u.ext, unit: u.unit, metrics: u.metrics, options: u.saved.options, quote: quotePart(settings(), u.metrics, u.saved.options) });
 });
 
 // The model file of a saved quote, for the 3D preview.
 app.get('/api/quote/saved/:id/file', (req, res) => {
-  const u = store.get().uploads[req.params.id];
+  const u = getUpload(store.get(), req.params.id);
   if (!u || !u.saved) return res.status(404).json({ error: 'This saved quote has expired or was removed.' });
   res.set('Cache-Control', 'private, max-age=3600');
   res.sendFile(path.join(store.UPLOAD_DIR, `${u.id}.${u.ext}`));
@@ -371,7 +393,7 @@ async function priceItems(items) {
   const problems = [];
   for (const raw of items) {
     if (raw.type === 'custom') {
-      const u = d.uploads[raw.uploadId];
+      const u = getUpload(d, raw.uploadId);
       if (!u) { problems.push('A custom model in your cart has expired. Please upload it again.'); continue; }
       if (keepUpload(u)) store.save();
       const q = quotePart(s, u.metrics, { ...raw.options, quantity: raw.options?.quantity ?? raw.quantity });
@@ -426,6 +448,7 @@ async function priceItems(items) {
 
 // A few per hour from one address, to keep spam down.
 const formHits = new Map();
+const cartEmails = new Map(); // ip -> addresses typed in the cart this hour
 function rateLimit(req, max = 5, message = 'Thanks! We already got your messages. Please try again in an hour.', bucket = 'forms') {
   const now = Date.now();
   const key = `${bucket}:${req.ip}`;
@@ -434,6 +457,11 @@ function rateLimit(req, max = 5, message = 'Thanks! We already got your messages
   list.push(now);
   formHits.set(key, list);
 }
+// Uploads by id. Only the store's own entries count, so ids like
+// "__proto__" find nothing.
+const getUpload = (d, id) => (typeof id === 'string' && Object.hasOwn(d.uploads, id) ? d.uploads[id] : null);
+// Text that must stay on one line (names, phone numbers): no control characters.
+const oneLine = (v) => String(v ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
 const cleanText = (v, max) => String(v || '').replace(/\r/g, '').trim().slice(0, max);
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -476,6 +504,7 @@ function linkGuestOrders(c) {
   return n;
 }
 function sendConfirmEmail(base, c) {
+  if (!base) return Promise.resolve(false);
   const link = `${base}/account?confirm=${customers.makeToken(store.get().sessionSecret, 'confirm', c, 72)}`;
   return mailer.sendCustomer(settings(), {
     to: c.email, subject: 'Confirm your email', heading: `Welcome, ${c.name.split(' ')[0] || 'there'}!`,
@@ -507,7 +536,7 @@ app.post('/api/account/signup', wrap(async (req, res) => {
   store.get().customers.push(c);
   store.save();
   customers.signIn(req, res, store.get().sessionSecret, c);
-  sendConfirmEmail(baseUrl(req), c);
+  sendConfirmEmail(emailBaseOrNull(req), c);
   res.json(accountView(req, c));
 }));
 
@@ -517,7 +546,7 @@ app.post('/api/account/login', wrap(async (req, res) => {
   lockedOut(key);
   const c = customers.findByEmail(store.get().customers, req.body.email);
   // Compare against something even for an unknown email, so timing doesn't tell.
-  const ok = await bcrypt.compare(String(req.body.password || ''), c?.passwordHash || DUMMY_HASH);
+  const ok = await bcrypt.compare(String(req.body.password || ''), c?.passwordHash || CUSTOMER_DUMMY_HASH);
   if (!c || !ok) {
     recordFailure(key);
     throw new HttpError(401, 'That email and password don\'t match.');
@@ -570,7 +599,7 @@ app.post('/api/account/email', wrap(async (req, res) => {
   if (other && other !== c) throw new HttpError(409, 'There is already an account with this email.');
   if (email.toLowerCase() !== c.email.toLowerCase()) { c.email = email; c.verifiedAt = null; }
   store.save();
-  sendConfirmEmail(baseUrl(req), c);
+  sendConfirmEmail(emailBaseOrNull(req), c);
   res.json(accountView(req, c));
 }));
 
@@ -586,7 +615,7 @@ app.post('/api/account/confirm', (req, res) => {
 app.post('/api/account/confirm/resend', wrap(async (req, res) => {
   const c = requireCustomer(req);
   rateLimit(req, 5, 'Too many tries from here. Please wait an hour and try again.');
-  if (!(await sendConfirmEmail(baseUrl(req), c))) throw new HttpError(409, 'We can\'t send emails right now. Please contact us.');
+  if (!(await sendConfirmEmail(emailBaseOrNull(req), c))) throw new HttpError(409, 'We can\'t send emails right now. Please contact us.');
   res.json({ ok: true });
 }));
 
@@ -596,7 +625,7 @@ app.post('/api/account/forgot', wrap(async (req, res) => {
   if (!mailer.ready(settings().notifications)) throw new HttpError(409, 'We can\'t send emails right now. Please contact us to reset your password.');
   const c = customers.findByEmail(store.get().customers, req.body.email);
   if (c) {
-    const link = `${baseUrl(req)}/account?reset=${customers.makeToken(store.get().sessionSecret, 'reset', c, 2)}`;
+    const link = `${emailBase(req)}/account?reset=${customers.makeToken(store.get().sessionSecret, 'reset', c, 2)}`;
     const sent = await mailer.sendCustomer(settings(), {
       to: c.email, subject: 'Reset your password', heading: 'Reset your password',
       introHtml: 'Someone (hopefully you) asked to reset the password for your account. The link works for 2 hours. If it wasn\'t you, ignore this email.',
@@ -643,7 +672,7 @@ app.post('/api/account/from-order', wrap(async (req, res) => {
     c.shipTo = o.customer.shipTo || null;
     d.customers.push(c);
     customers.signIn(req, res, d.sessionSecret, c);
-    sendConfirmEmail(baseUrl(req), c);
+    sendConfirmEmail(emailBaseOrNull(req), c);
   }
   if (o.customerId && o.customerId !== c.id) throw new HttpError(409, 'This order belongs to another account.');
   o.customerId = c.id;
@@ -670,7 +699,7 @@ app.get('/api/account/orders/:number/again', (req, res) => {
       if (s.keychains.enabled) items.push({ type: 'keychain', text: i.text, font: i.font, shape: i.shape, baseColor: i.baseColor, textColor: i.textColor, size: i.size, lengthMm: i.lengthMm, quantity: i.quantity });
       else skipped.push(`Keychain "${i.text}"`);
     } else if (i.type === 'custom') {
-      if (d.uploads[i.uploadId] && s.quoting.enabled) items.push({ type: 'custom', uploadId: i.uploadId, fileName: i.fileName, quantity: i.quantity, options: { ...i.options } });
+      if (getUpload(d, i.uploadId) && s.quoting.enabled) items.push({ type: 'custom', uploadId: i.uploadId, fileName: i.fileName, quantity: i.quantity, options: { ...i.options } });
       else skipped.push(`${i.fileName} (the file is no longer kept; upload it again on the quote page)`);
     }
   }
@@ -701,7 +730,7 @@ app.post('/api/quote-requests', (req, res) => {
   if (message.length < 5) throw new HttpError(400, 'Tell us a little about what you need.');
   rateLimit(req);
   const d = store.get();
-  const u = req.body.uploadId ? d.uploads[String(req.body.uploadId)] : null;
+  const u = req.body.uploadId ? getUpload(d, req.body.uploadId) : null;
   let quote = null;
   if (u) {
     try {
@@ -716,6 +745,7 @@ app.post('/api/quote-requests', (req, res) => {
   if (u) u.requestId = r.id;
   d.quoteRequests.unshift(r);
   store.save();
+  phoneAlert('quoteRequests', { title: 'New quote request', message: `${message.slice(0, 120)}${message.length > 120 ? '…' : ''}${u ? ` (file: ${u.fileName})` : ''}`, tags: ['speech_balloon'] });
   if (s.notifications.emailQuoteRequests) {
     mailer.sendAdminNotice(s, {
       subject: `quote request from ${name}`,
@@ -769,6 +799,7 @@ app.post('/api/orders/:id/reviews', (req, res, next) => reviewPhoto(req, res, (e
   if (d.reviews.some((x) => x.orderId === o.id && x.productId === productId)) throw new HttpError(409, 'You already reviewed this product. Thank you!');
   d.reviews.unshift(r);
   store.save();
+  phoneAlert('newReviews', { title: `New ${rating}-star review`, message: `${d.products.find((x) => x.id === productId)?.name || 'A product'}${r.photo ? ' (with a photo)' : ''}. Approve it in the Inbox.`, tags: ['star'] });
   if (s.notifications.emailNewReviews) {
     const p = d.products.find((x) => x.id === productId);
     mailer.sendAdminNotice(s, { subject: `new ${rating}-star review of ${p?.name || 'a product'}`, text: `${'★'.repeat(rating)}${'☆'.repeat(5 - rating)} from ${name} (order ${o.number}):\n\n${text || '(no text)'}${r.photo ? '\n\nWith a photo.' : ''}\n\nApprove or hide it in Admin > Inbox.` }).catch((e) => console.error('Email failed:', e.message));
@@ -788,6 +819,14 @@ app.post('/api/cart/remember', (req, res) => {
   const items = Array.isArray(req.body.items) ? req.body.items.slice(0, 100) : [];
   if (!items.length || JSON.stringify(items).length > 100000) return res.json({ ok: false });
   rateLimit(req, 60, 'Too many updates. Please try again later.', 'cart');
+  // A shopper types one or two addresses; more than that is someone
+  // trying to send reminders to strangers.
+  const seen = (cartEmails.get(req.ip) || []).filter((x) => Date.now() - x.at < 3600000);
+  if (!seen.some((x) => x.email === marketing.norm(email))) {
+    if (seen.length >= 3) return res.json({ ok: false });
+    seen.push({ email: marketing.norm(email), at: Date.now() });
+  }
+  cartEmails.set(req.ip, seen);
   const r = marketing.rememberCart(store.get(), { email, name: cleanText(req.body.name, 200), items }, () => store.newId(10));
   store.save();
   res.json({ ok: Boolean(r) });
@@ -811,9 +850,34 @@ app.post('/api/subscribe', (req, res) => {
   const email = cleanText(req.body.email, 200);
   if (!EMAIL_RE.test(email)) throw new HttpError(400, 'Enter a valid email address.');
   rateLimit(req, 10, 'Too many sign-ups from here. Please try again later.', 'subscribe');
-  marketing.subscribe(store.get(), email, { source: 'footer' });
+  const d = store.get();
+  if (!mailer.ready(s.notifications)) {
+    // No email set up, so no way to confirm. The list is only exported.
+    marketing.subscribe(d, email, { source: 'footer' });
+    store.save();
+    return res.json({ ok: true });
+  }
+  // Double opt-in: a link to click, so nobody can sign up someone else.
+  if (d.subscribers.some((x) => x.email === marketing.norm(email))) return res.json({ ok: true, confirm: true });
+  const link = `${baseUrl(req)}/api/subscribe/confirm?e=${encodeURIComponent(marketing.norm(email))}&t=${marketing.confirmToken(d.sessionSecret, email)}`;
+  mailer.sendCustomer(s, {
+    to: email,
+    subject: `Please confirm: ${s.newsletter.title || `news from ${s.general.siteName}`}`,
+    heading: 'One click to confirm',
+    introHtml: `Someone (hopefully you) asked to get news and deals from ${mailer.escapeHtml(s.general.siteName)} at this address. Click the button to confirm. If it wasn't you, ignore this email and nothing happens.`,
+    text: `Someone (hopefully you) asked to get news and deals from ${s.general.siteName} at this address. To confirm, open:\n\n${link}\n\nIf it wasn't you, ignore this email and nothing happens.`,
+    button: { url: link, label: 'Yes, sign me up' },
+  }).catch((e) => console.error('Email failed:', e.message));
+  res.json({ ok: true, confirm: true });
+});
+
+app.get('/api/subscribe/confirm', (req, res) => {
+  const d = store.get();
+  const email = marketing.norm(req.query.e);
+  if (!EMAIL_RE.test(email) || !marketing.checkConfirm(d.sessionSecret, email, req.query.t)) return res.redirect(303, '/?subscribed=0');
+  marketing.subscribe(d, email, { source: 'footer', confirmed: true });
   store.save();
-  res.json({ ok: true });
+  res.redirect(303, '/?subscribed=1');
 });
 
 app.post('/api/unsubscribe', (req, res) => {
@@ -864,12 +928,45 @@ async function sendCartReminders() {
   }
 }
 
+// A phone alert (Settings → Phone alerts). kind is one of the on/off settings.
+function phoneAlert(kind, { title, message, tags, priority }) {
+  const a = settings().phoneAlerts;
+  if (!alerts.ready(a) || !a[kind]) return;
+  const admin = settings().general.publicUrl ? `${settings().general.publicUrl}/admin/` : '';
+  alerts.send(a, { title, message, tags, priority, click: admin }).catch((e) => console.error('Phone alert failed:', e.message));
+}
+function orderAlert(order) {
+  const s = settings();
+  const n = order.items.reduce((a, i) => a + (Number(i.quantity) || 0), 0);
+  const kinds = [...new Set(order.items.map((i) => ({ product: 'product', custom: 'custom print', keychain: 'keychain', giftcard: 'gift card' })[i.type]))].join(', ');
+  phoneAlert('newOrders', {
+    title: `New order ${order.number}`,
+    message: `${mailer.money(s, order.totals.total)} · ${n} item${n === 1 ? '' : 's'} (${kinds})${order.payment?.status === 'paid' ? ' · paid' : ' · not paid yet'}${order.shipBy ? ` · ships by ${order.shipBy}` : ''}`,
+    tags: ['package'],
+    priority: 4,
+  });
+}
+
 // ---------- orders and payments ----------
 
 // The address customers use: the public URL from the settings, or the one
 // this visit came in on.
 function baseUrl(req) {
   return settings().general.publicUrl || `${req.protocol}://${req.get('host')}`;
+}
+
+function emailBaseOrNull(req) {
+  try { return emailBase(req); } catch { return null; }
+}
+
+// For links with a secret in them (password reset, confirm email). Without a
+// public address set, only trust a Host header that is this machine or the
+// home network, so a forged Host can't send the secret somewhere else.
+function emailBase(req) {
+  if (settings().general.publicUrl) return settings().general.publicUrl;
+  const host = String(req.get('host') || '');
+  if (/^(localhost|127\.0\.0\.1|\[::1\]|10(\.\d{1,3}){3}|192\.168(\.\d{1,3}){2}|172\.(1[6-9]|2\d|3[01])(\.\d{1,3}){2}|[a-z0-9-]+\.local)(:\d{1,5})?$/i.test(host)) return `${req.protocol}://${host}`;
+  throw new HttpError(409, 'The shop\'s public address is not set, so this email can\'t be sent. Please contact us.');
 }
 
 // A secret per order, so only the customer (with the link) can see it.
@@ -896,6 +993,18 @@ function itemsGrams(s, priced) {
   }, 0);
 }
 
+// Discount codes are short words, so cap how many different codes one
+// connection may try in an hour (typing mistakes are fine).
+const codeTries = new Map();
+function limitCodeGuesses(req) {
+  const codes = [req.body.discountCode, req.body.giftCardCode].map((c) => String(c || '').trim().toUpperCase()).filter(Boolean);
+  if (!codes.length) return;
+  const list = (codeTries.get(req.ip) || []).filter((x) => Date.now() - x.at < 3600000);
+  for (const code of codes) if (!list.some((x) => x.code === code)) list.push({ code, at: Date.now() });
+  codeTries.set(req.ip, list);
+  if (list.length > 20) throw new HttpError(429, 'Too many different codes tried. Please try again in an hour.');
+}
+
 function pricedTotals(s, priced, body) {
   const goods = priced.filter((i) => i.type !== 'giftcard');
   const exempt = priced.filter((i) => i.type === 'giftcard').reduce((a, i) => a + i.lineTotal, 0);
@@ -905,7 +1014,9 @@ function pricedTotals(s, priced, body) {
   const grams = itemsGrams(s, goods);
   // With Stripe Tax, card payments get their tax from Stripe (by address)
   // instead of the flat rate.
-  const stripeTax = payments.enabled(s) && s.payments.stripeCalculatesTax && !(s.payments.allowPayLater && body.payMethod === 'later');
+  // A gift card is a payment, but Stripe would treat it as a discount and
+  // tax less, so orders with a gift card use the flat rate.
+  const stripeTax = payments.enabled(s) && s.payments.stripeCalculatesTax && !(s.payments.allowPayLater && body.payMethod === 'later') && !gc.card;
   const rates = stripeTax ? { ...s, pricing: { ...s.pricing, taxRatePercent: 0 } } : s;
   const totals = orderTotals(rates, goods.map((i) => i.lineTotal), body.shippingId, discount, grams, {
     exempt, physical: goods.length > 0, credit: gc.card ? { code: gc.card.code, balance: gc.card.balance } : null,
@@ -920,6 +1031,7 @@ app.post(
   '/api/cart/price',
   wrap(async (req, res) => {
     const s = settings();
+    limitCodeGuesses(req);
     const { priced, problems } = await priceItems(req.body.items);
     const { totals, discountError, giftCardError, grams } = pricedTotals(s, priced, req.body);
     res.json({ items: priced, problems, totals, discountError, giftCardError, shippingOptions: shippingOptions(s, grams), shipBy: leadtime.forItems(s, store.get().orders, priced) });
@@ -931,16 +1043,45 @@ function addHistory(order, status, note) {
   order.history.push({ at: new Date().toISOString(), status, ...(note ? { note } : {}) });
 }
 
-// Stock and uploaded files are held for an order until it is cancelled.
+// Gift cards an order bought stop working when the order is cancelled or
+// refunded in full, and work again if the order is reopened.
+function disableBoughtCards(d, order, off) {
+  for (const card of d.giftCards) {
+    if (card.orderId !== order.id || card.source !== 'order') continue;
+    if (off && !card.disabled) { card.disabled = true; card.disabledBy = order.id; }
+    if (!off && card.disabledBy === order.id) { card.disabled = false; delete card.disabledBy; }
+  }
+}
+
+// Stock, the gift card amount and uploaded files are held for an order until
+// it is cancelled. Safe to call more than once.
 function releaseOrder(d, order) {
+  if (order.released) return;
   giftcards.release(d, order);
   for (const item of order.items) {
     if (item.type === 'product') {
       const p = d.products.find((x) => x.id === item.productId);
       if (p && p.stock != null) p.stock += item.quantity;
     }
-    if (item.type === 'custom' && d.uploads[item.uploadId]?.orderId === order.id) delete d.uploads[item.uploadId].orderId;
+    if (item.type === 'custom' && getUpload(d, item.uploadId)?.orderId === order.id) delete d.uploads[item.uploadId].orderId;
   }
+  disableBoughtCards(d, order, true);
+  order.released = true;
+}
+
+// The reverse: an order that was released is back on (paid late, or reopened).
+function holdOrder(d, order) {
+  for (const item of order.items) {
+    if (item.type === 'product') {
+      const p = d.products.find((x) => x.id === item.productId);
+      if (p && p.stock != null) p.stock -= item.quantity;
+    }
+    if (item.type === 'custom' && getUpload(d, item.uploadId)) d.uploads[item.uploadId].orderId = order.id;
+  }
+  const gc = order.totals.giftCard > 0 && giftcards.find(d, order.totals.giftCardCode);
+  if (gc) giftcards.hold(gc, order, order.totals.giftCard);
+  disableBoughtCards(d, order, false);
+  order.released = false;
 }
 
 function cancelUnpaid(order, reason) {
@@ -1012,22 +1153,13 @@ function markPaid(order, session, base) {
     order.totals.total = money(order.totals.total + order.totals.tax);
     order.totals.taxByStripe = 'done';
   }
-  if (wasExpired) {
-    // Paid at the last moment after we gave up on it: take the stock again.
-    const d = store.get();
-    for (const item of order.items) {
-      if (item.type === 'product') {
-        const p = d.products.find((x) => x.id === item.productId);
-        if (p && p.stock != null) p.stock -= item.quantity;
-      }
-      if (item.type === 'custom' && d.uploads[item.uploadId]) d.uploads[item.uploadId].orderId = order.id;
-    }
-    const gc = order.totals.giftCard > 0 && giftcards.find(d, order.totals.giftCardCode);
-    if (gc) giftcards.hold(gc, order, order.totals.giftCard);
-  }
+  // Paid at the last moment after we gave up on it (or after it was
+  // cancelled): take the stock and gift card amount again.
+  if (order.released || (wasExpired && order.released !== false)) holdOrder(store.get(), order);
   addHistory(order, s.orders.defaultStatus, 'Paid by card');
   issueGiftCards(order);
   store.save();
+  orderAlert(order);
   mailer.sendOrderEmails(s, order, { link: orderLink(base, order) }).catch((e) => console.error('Email failed:', e.message));
   return true;
 }
@@ -1040,19 +1172,42 @@ app.post(
     if (!s.checkout.enabled) throw new HttpError(403, 'Checkout is turned off right now.');
     const c = req.body.customer || {};
     const customer = {
-      name: String(c.name || '').trim().slice(0, 200),
-      email: String(c.email || '').trim().slice(0, 200),
-      phone: String(c.phone || '').trim().slice(0, 50),
-      address: String(c.address || '').trim().slice(0, 1000),
+      name: oneLine(c.name).slice(0, 200),
+      email: oneLine(c.email).slice(0, 200),
+      phone: oneLine(c.phone).slice(0, 50),
+      address: String(c.address || '').replace(/\r/g, '').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, ' ').trim().slice(0, 1000),
     };
     if (!customer.name) throw new HttpError(400, 'Enter your name.');
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer.email)) throw new HttpError(400, 'Enter a valid email address.');
     if (s.checkout.requirePhone && !customer.phone) throw new HttpError(400, 'Enter a phone number.');
 
+    limitCodeGuesses(req);
     if (s.checkout.termsCheckboxRequired && !req.body.acceptedTerms) throw new HttpError(400, 'Please accept the terms to place your order.');
+
+    // Signed in, or making an account with this order. The password hashing
+    // happens first, so nothing waits between checking the stock and gift
+    // card balance and taking them.
+    const accounts = s.customers.accountsEnabled;
+    const me = accounts ? signedIn(req) : null;
+    let newAccount = null;
+    if (accounts && !me && req.body.createAccount) {
+      const why = customers.passwordProblem(req.body.accountPassword);
+      if (why) throw new HttpError(400, why);
+      const taken = () => customers.findByEmail(store.get().customers, customer.email);
+      if (taken()) throw new HttpError(409, 'There is already an account with this email. Log in first, or untick "Create an account".');
+      newAccount = await newCustomer(customer.name, customer.email, req.body.accountPassword);
+      if (taken()) throw new HttpError(409, 'There is already an account with this email. Log in first, or untick "Create an account".');
+    }
 
     const { priced, problems } = await priceItems(req.body.items);
     if (problems.length) throw new HttpError(409, problems.join(' '));
+    // Stock may have changed while the items were priced.
+    const want = new Map();
+    for (const i of priced) if (i.type === 'product') want.set(i.productId, (want.get(i.productId) || 0) + i.quantity);
+    for (const [id, n] of want) {
+      const p = store.get().products.find((x) => x.id === id);
+      if (p && p.stock != null && p.stock < n) throw new HttpError(409, `Only ${Math.max(0, p.stock)} of ${p.name} left.`);
+    }
     const { totals, discountError, giftCardError } = pricedTotals(s, priced, req.body);
     if (discountError) throw new HttpError(409, discountError);
     if (giftCardError) throw new HttpError(409, giftCardError);
@@ -1074,17 +1229,6 @@ app.post(
       customer.address = '';
     }
     if (needsAddress && s.checkout.requireShippingAddress && !customer.address) throw new HttpError(400, 'Enter a shipping address.');
-
-    // Signed in, or making an account with this order.
-    const accounts = s.customers.accountsEnabled;
-    const me = accounts ? signedIn(req) : null;
-    let newAccount = null;
-    if (accounts && !me && req.body.createAccount) {
-      const why = customers.passwordProblem(req.body.accountPassword);
-      if (why) throw new HttpError(400, why);
-      if (customers.findByEmail(store.get().customers, customer.email)) throw new HttpError(409, 'There is already an account with this email. Log in first, or untick "Create an account".');
-      newAccount = await newCustomer(customer.name, customer.email, req.body.accountPassword);
-    }
 
     const card = payments.enabled(s) && !(s.payments.allowPayLater && req.body.payMethod === 'later') && totals.total > 0;
     const d = store.get();
@@ -1111,7 +1255,7 @@ app.post(
     if (newAccount) {
       d.customers.push(newAccount);
       customers.signIn(req, res, store.get().sessionSecret, newAccount);
-      sendConfirmEmail(baseUrl(req), newAccount);
+      sendConfirmEmail(emailBaseOrNull(req), newAccount);
     }
     const acct = me || newAccount;
     if (acct) {
@@ -1134,6 +1278,7 @@ app.post(
       }
     }
     store.save();
+    if (low.length) phoneAlert('lowStock', { title: 'Low stock', message: low.map((p) => `${p.name}: ${Math.max(0, p.stock)} left`).join('\n'), tags: ['warning'] });
     if (low.length && s.notifications.emailLowStock) {
       mailer.sendAdminNotice(s, {
         subject: `low stock: ${low.map((p) => p.name).join(', ')}`,
@@ -1160,6 +1305,7 @@ app.post(
       }
     }
     if (order.payment.status === 'paid') issueGiftCards(order);
+    orderAlert(order);
     mailer.sendOrderEmails(s, order, { link }).catch((e) => console.error('Email failed:', e.message));
     res.json({ number: order.number, orderUrl: link, totals, message: s.checkout.thankYouMessage, paymentInstructions: order.payment.status === 'due' ? s.checkout.paymentInstructions : '' });
   })
@@ -1261,7 +1407,7 @@ async function stripeWebhook(req, res) {
     const o = d.orders.find((x) => x.payment?.paymentIntent && x.payment.paymentIntent === pi);
     if (o) {
       o.payment.refunded = (obj.amount_refunded || 0) / 100;
-      if (obj.refunded) o.payment.status = 'refunded';
+      if (obj.refunded) { o.payment.status = 'refunded'; disableBoughtCards(d, o, true); }
       store.save();
     }
   }
@@ -1314,7 +1460,7 @@ function recordFailure(ip) {
   const sec = settings().security;
   const count = (attempts.get(ip)?.count || 0) + 1;
   const locked = count >= Number(sec.maxLoginAttempts);
-  attempts.set(ip, { count: locked ? 0 : count, until: locked ? Date.now() + Number(sec.lockoutMinutes) * 60000 : 0 });
+  attempts.set(ip, { count: locked ? 0 : count, until: locked ? Date.now() + Number(sec.lockoutMinutes) * 60000 : 0, last: Date.now() });
 }
 
 app.get('/api/admin/status', (req, res) => {
@@ -1351,7 +1497,7 @@ app.post(
     const a = await newAdmin(req.body.username, req.body.password);
     setupCode = null;
     store.save();
-    req.session = { uid: a.id, v: a.sessionVersion, seen: Date.now() };
+    req.session = adminSession(a);
     res.json({ ok: true });
   })
 );
@@ -1359,6 +1505,8 @@ app.post(
 // Compared against when the username is unknown, so a wrong username takes
 // as long as a wrong password.
 const DUMMY_HASH = bcrypt.hashSync('not-a-real-password', 12);
+// Customers' passwords use cost 10; the stand-in must take as long.
+const CUSTOMER_DUMMY_HASH = bcrypt.hashSync('not-a-real-password', 10);
 
 app.post(
   '/api/admin/login',
@@ -1377,7 +1525,7 @@ app.post(
       req.session = { pending: a.id, pv: a.sessionVersion, pat: Date.now() };
       return res.json({ needCode: true });
     }
-    req.session = { uid: a.id, v: a.sessionVersion, seen: Date.now() };
+    req.session = adminSession(a);
     res.json({ ok: true });
   })
 );
@@ -1412,11 +1560,17 @@ app.post('/api/admin/login/code', (req, res) => {
   }
   attempts.delete(ip);
   store.save();
-  req.session = { uid: a.id, v: a.sessionVersion, seen: Date.now() };
+  req.session = adminSession(a);
   res.json({ ok: true, recoveryLeft: a.totp.recovery?.length ?? 0 });
 });
 
 app.post('/api/admin/logout', (req, res) => {
+  const a = currentAdmin(req);
+  if (a && req.session.sid) {
+    const week = Date.now() - 7 * 86400000;
+    a.loggedOut = [...(a.loggedOut || []).filter((x) => x.at > week), { sid: req.session.sid, at: Date.now() }].slice(-200);
+    store.save();
+  }
   req.session = null;
   res.json({ ok: true });
 });
@@ -1441,7 +1595,7 @@ app.post(
     me.username = username;
     me.sessionVersion += 1; // logs you out on every other device
     store.save();
-    req.session = { uid: me.id, v: me.sessionVersion, seen: Date.now() };
+    req.session = adminSession(me);
     res.json({ ok: true });
   })
 );
@@ -1477,7 +1631,8 @@ app.post('/api/admin/2fa/enable', (req, res) => {
   if (step < 0) throw new HttpError(400, 'That code is not right. Type the 6 digits the app shows now.');
   const codes = totp.newRecoveryCodes();
   me.totp = { secret, lastStep: step, recovery: codes.map(totp.hashRecovery), since: new Date().toISOString() };
-  delete req.session.totpPending;
+  me.sessionVersion += 1; // other devices log in again, with the code
+  req.session = adminSession(me);
   store.save();
   res.json({ recoveryCodes: codes });
 });
@@ -1501,6 +1656,8 @@ app.post(
     const me = req.admin;
     if (!(await bcrypt.compare(String(req.body.currentPassword || ''), me.passwordHash))) throw new HttpError(400, 'Your current password is wrong.');
     delete me.totp;
+    me.sessionVersion += 1; // logs you out on every other device
+    req.session = adminSession(me);
     store.save();
     res.json({ ok: true });
   })
@@ -1586,6 +1743,20 @@ app.post(
       await mailer.sendTest(settings(), String(req.body.to || settings().notifications.notifyAdminEmail));
     } catch (e) {
       throw new HttpError(400, `Email failed: ${e.message}`);
+    }
+    res.json({ ok: true });
+  })
+);
+
+app.post(
+  '/api/admin/settings/test-alert',
+  wrap(async (req, res) => {
+    const a = settings().phoneAlerts;
+    if (!alerts.ready(a)) throw new HttpError(400, 'Turn on phone alerts and save first.');
+    try {
+      await alerts.send(a, { title: 'Test alert', message: `Phone alerts from ${settings().general.siteName} are working.`, tags: ['tada'] });
+    } catch (e) {
+      throw new HttpError(400, `The alert couldn't be sent: ${e.message}`);
     }
     res.json({ ok: true });
   })
@@ -1776,7 +1947,17 @@ app.put('/api/admin/orders/:id', (req, res) => {
   let changed = false;
   if (req.body.status && req.body.status !== o.status) {
     if (!s.orders.statuses.includes(req.body.status)) return res.status(400).json({ error: 'Unknown status.' });
-    if (req.body.status === s.orders.cancelledStatus && o.status !== s.orders.cancelledStatus) releaseOrder(d, o);
+    if (req.body.status === s.orders.cancelledStatus && o.status !== s.orders.cancelledStatus) {
+      if (o.payment?.method === 'card' && o.payment.status === 'unpaid') {
+        // Close the Stripe page too, so the customer can't pay a cancelled order.
+        o.payment.status = 'expired';
+        if (o.payment.sessionId && payments.enabled(s)) payments.expireSession(s, o.payment.sessionId).catch(() => {});
+      }
+      releaseOrder(d, o);
+    } else if (o.status === s.orders.cancelledStatus && o.released && o.payment?.status !== 'expired') {
+      // Reopened: hold its stock and gift card amount again.
+      holdOrder(d, o);
+    }
     addHistory(o, req.body.status);
     changed = true;
   }
@@ -1903,7 +2084,7 @@ app.post(
 app.get('/api/admin/inbox', (req, res) => {
   const d = store.get();
   res.json({
-    requests: d.quoteRequests.map((r) => ({ ...r, fileUrl: r.upload && d.uploads[r.upload.id] ? `/api/admin/uploads/${encodeURIComponent(r.upload.id)}/download` : '' })),
+    requests: d.quoteRequests.map((r) => ({ ...r, fileUrl: r.upload && getUpload(d, r.upload.id) ? `/api/admin/uploads/${encodeURIComponent(r.upload.id)}/download` : '' })),
     reviews: d.reviews.map((r) => ({ ...r, productName: d.products.find((p) => p.id === r.productId)?.name || '(deleted product)' })),
   });
 });
@@ -1920,7 +2101,7 @@ app.delete('/api/admin/requests/:id', (req, res) => {
   const r = d.quoteRequests.find((x) => x.id === req.params.id);
   if (!r) return res.status(404).json({ error: 'Request not found.' });
   // Its file goes back to the normal clean-up rules.
-  if (r.upload && d.uploads[r.upload.id]) delete d.uploads[r.upload.id].requestId;
+  if (r.upload && getUpload(d, r.upload.id)) delete d.uploads[r.upload.id].requestId;
   d.quoteRequests = d.quoteRequests.filter((x) => x !== r);
   store.save();
   res.json({ ok: true });
@@ -2003,13 +2184,18 @@ app.post(
     const left = money(o.payment.amount - (o.payment.refunded || 0));
     const amount = req.body.amount == null ? left : money(Number(req.body.amount));
     if (!(amount > 0) || amount > left + 0.001) throw new HttpError(400, `Refund between 0.01 and ${left.toFixed(2)}.`);
+    const before = o.payment.refunded || 0;
     try {
       await payments.refund(s, o.payment.paymentIntent, amount);
     } catch (e) {
       throw new HttpError(502, `Stripe refused the refund: ${e.message}`);
     }
-    o.payment.refunded = money((o.payment.refunded || 0) + amount);
-    if (o.payment.refunded >= o.payment.amount - 0.001) o.payment.status = 'refunded';
+    // Stripe's webhook may have recorded it already while we waited.
+    o.payment.refunded = money(Math.max(o.payment.refunded || 0, before + amount));
+    if (o.payment.refunded >= o.payment.amount - 0.001) {
+      o.payment.status = 'refunded';
+      disableBoughtCards(store.get(), o, true);
+    }
     o.history.push({ at: new Date().toISOString(), status: o.status, note: `Refunded ${s.general.currencySymbol}${amount.toFixed(2)}` });
     store.save();
     res.json(adminOrder(req, o));
@@ -2037,7 +2223,7 @@ app.get('/api/admin/stats', (req, res) => {
   for (let i = days - 1; i >= 0; i--) byDay.set(new Date(Date.now() - i * 86400000).toISOString().slice(0, 10), { revenue: 0, orders: 0 });
   for (const o of sales) {
     const day = byDay.get(o.createdAt.slice(0, 10));
-    if (day) { day.revenue = money(day.revenue + o.totals.total); day.orders += 1; }
+    if (day) { day.revenue = money(day.revenue + o.totals.total - (o.payment?.refunded || 0)); day.orders += 1; }
   }
   const items = new Map();
   for (const o of sales) {
@@ -2081,7 +2267,7 @@ app.get('/api/admin/orders/pirateship.csv', (req, res) => {
   const cell = (v) => {
     const t = String(v ?? '');
     const safe = /^[=+\-@\t\r]/.test(t) ? `'${t}` : t;
-    return /[",\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+    return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
   };
   const box = (n) => (Number(n) > 0 ? Number(n) : '');
   let unsure = 0;
@@ -2116,7 +2302,7 @@ app.get('/api/admin/orders.csv', (req, res) => {
     const t = String(v ?? '');
     // Leading = + - @ would run as a formula in a spreadsheet.
     const safe = /^[=+\-@\t\r]/.test(t) ? `'${t}` : t;
-    return /[",\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+    return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
   };
   const head = ['Order', 'Date', 'Status', 'Payment', 'Name', 'Email', 'Phone', 'Items', 'Subtotal', 'Discount', 'Discount code', 'Shipping', 'Tax', 'Total', 'Refunded', 'Shipping method', 'Tracking'];
   const rows = store.get().orders.map((o) => [
@@ -2164,7 +2350,11 @@ app.get(
 
 app.delete('/api/admin/orders/:id', (req, res) => {
   const d = store.get();
-  d.orders = d.orders.filter((o) => o.id !== req.params.id);
+  const o = d.orders.find((x) => x.id === req.params.id);
+  if (o && o.status !== settings().orders.cancelledStatus && ['unpaid', 'due'].includes(o.payment?.status)) {
+    return res.status(409).json({ error: 'Cancel this order first, so its stock and any gift card amount go back (and an open payment page is closed).' });
+  }
+  d.orders = d.orders.filter((x) => x.id !== req.params.id);
   store.save();
   res.json({ ok: true });
 });
@@ -2179,7 +2369,7 @@ app.post('/api/admin/uploads/delete', (req, res) => {
   const ids = Array.isArray(req.body.ids) ? req.body.ids.map(String) : [];
   let deleted = 0;
   for (const id of ids) {
-    const u = d.uploads[id];
+    const u = getUpload(d, id);
     if (!u) continue;
     fs.rm(path.join(store.UPLOAD_DIR, `${u.id}.${u.ext}`), { force: true }, () => {});
     delete d.uploads[id];
@@ -2190,7 +2380,7 @@ app.post('/api/admin/uploads/delete', (req, res) => {
 });
 
 app.get('/api/admin/uploads/:id/download', (req, res) => {
-  const u = store.get().uploads[req.params.id];
+  const u = getUpload(store.get(), req.params.id);
   if (!u) return res.status(404).type('text').send('This file was deleted.');
   res.download(path.join(store.UPLOAD_DIR, `${u.id}.${u.ext}`), u.fileName);
 });
@@ -2221,6 +2411,12 @@ app.get(
 );
 app.use('/media', (req, res, next) => (req.path.startsWith('/.') ? res.status(404).end() : next()), express.static(store.MEDIA_DIR, { maxAge: '365d', immutable: true }));
 app.get('/sitemap.xml', (req, res) => res.type('application/xml').send(seo.sitemap(settings(), store.get(), baseUrl(req))));
+app.get('/feeds/google.xml', (req, res) => {
+  const s = settings();
+  if (!s.googleShopping.feedEnabled) return res.status(404).type('text').send('The product feed is turned off.');
+  res.set('Cache-Control', 'public, max-age=3600');
+  res.type('application/xml').send(feed.googleFeed(s, store.get(), baseUrl(req)));
+});
 app.get('/robots.txt', (req, res) => res.type('text').send(seo.robots(baseUrl(req))));
 // Browsers ask for /favicon.ico on their own. Send the one set in Appearance,
 // or a simple icon with the shop's first letter in its main color.
@@ -2350,6 +2546,14 @@ if (require.main === module) {
 }
 
 // Background jobs, so the tests can run them on demand.
+// Forget rate-limit entries older than an hour, so the maps don't grow forever.
+setInterval(() => {
+  const old = Date.now() - 3600000;
+  for (const [k, v] of formHits) if (!v.some((t) => t > old)) formHits.delete(k);
+  for (const m of [cartEmails, codeTries]) for (const [k, v] of m) if (!v.some((x) => x.at > old)) m.delete(k);
+  for (const [k, v] of attempts) if (!(v.until > Date.now()) && !(v.last > old)) attempts.delete(k);
+}, 600000).unref();
+
 app.locals.jobs = { sendCartReminders, expireUnpaidOrders };
 
 module.exports = app;

@@ -346,6 +346,16 @@ input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; accent-
 .breakdown td { padding: 6px 0; border-bottom: 1px dashed var(--border); }
 .breakdown td:last-child { text-align: right; font-weight: 700; }
 .options-title { display: flex; align-items: center; gap: 10px; }
+.all-box { padding: 18px; margin-bottom: 22px; border-radius: var(--r-sm); background: var(--accent-soft); }
+.parts { list-style: none; margin: 0 0 14px; padding: 0; display: grid; gap: 8px; }
+.parts li { display: flex; align-items: stretch; border: 1.5px solid var(--border); border-radius: var(--r-sm); background: var(--surface); overflow: hidden; }
+.parts li.on { border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); }
+.part-pick { flex: 1; min-width: 0; display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 14px; border: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.part-name { font-weight: 800; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.part-name::before { content: "📄 "; }
+.part-price { color: var(--muted); font-size: .92rem; white-space: nowrap; }
+.part-remove { width: 44px; border: 0; border-left: 1px solid var(--border); background: none; font-size: 1.3rem; color: var(--muted); cursor: pointer; }
+.part-remove:hover, .part-pick:hover { background: var(--soft); }
 
 /* ---------- cart ---------- */
 .cart-layout { display: grid; grid-template-columns: 1.5fr 1fr; gap: 26px; align-items: start; }

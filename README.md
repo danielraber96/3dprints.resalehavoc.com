@@ -196,11 +196,21 @@ Checkout asks for the address in parts (street, apartment, city, state, ZIP, cou
 - **Old model files**: customers' files are deleted 90 days after their order is Shipped, Completed or Cancelled (Settings → Quoting → Delete order files after days; 0 keeps them).
 - **Backups off the Mac**: the daily backup and the product photos are also copied to iCloud Drive (folder "3D Shop backups") when iCloud Drive is on, and optionally to another folder such as an external drive (Settings → Backups). The Dashboard shows whether the last copy worked.
 
+## Several files in one quote, phone alerts and Google Shopping
+
+- **Several files at once**: on the quote page customers can choose or drop up to 20 files. Each part gets its own options and price, a list shows them all with a combined total, and **Add all to cart** puts every part in the cart. **Use these options for every part** copies the material, color and so on to the others (each keeps its own quantity). One file works as before.
+- **Phone alerts** (Settings → Phone alerts): a notification on your phone for new orders, quote requests, reviews and low stock, through the free ntfy app. Alerts say only the order number, amount and what was ordered, never names or addresses. Tapping one opens the admin.
+- **Google Shopping** (Settings → Google Shopping): the shop publishes its products at `/feeds/google.xml` for free listings in Google's Shopping tab, and each product page carries the matching product data (price, stock, rating) for search results. Inactive products are left out.
+
 ## Security
 
 - **Two-step login**: Admin → Account & users → Two-step login. Scan the QR code with an authenticator app, then save the 8 recovery codes it shows. After that, logging in needs your password and a 6-digit code. Another admin can turn it off for someone who lost their phone; on the Mac, `npm run create-admin` resetting a password also turns it off.
 - Changes to the admin are only accepted from the site's own pages (a second layer on top of the login cookie), and pages send a Content-Security-Policy and, over HTTPS, HSTS.
 - Put Cloudflare Access in front of `/admin` for one more lock (see MANUAL-SETUP.md).
+- Logging out ends that session for good, even if someone copied its cookie; turning two-step login on or off logs out your other devices.
+- Footer sign-ups get a confirmation email first (when email is set up), so nobody can sign up someone else, and only that confirmation undoes an earlier unsubscribe.
+- Limits per connection on quote uploads, cart reminder addresses and different discount codes tried, so they can't be abused or guessed.
+- A cancelled order's stock, gift card amount and open Stripe page are all released, exactly once; an order paid after cancelling takes them back. Gift cards bought in a cancelled or fully refunded order stop working. Unpaid orders must be cancelled before they can be deleted.
 
 ## Speed
 

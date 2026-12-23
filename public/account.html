@@ -21,7 +21,12 @@
     let firstLoad = params.get('confirm') || params.get('reset') ? null : api('/api/account');
     firstLoad?.catch(() => {});
     const s = await initPage('account', { waitFor: firstLoad });
-    const next = /^\/[a-z0-9/-]*$/i.test(params.get('next') || '') ? params.get('next') : '';
+    // Only a page on this site: "/x", never "//other-site" or "/\\other-site".
+    const next = (() => {
+      const n = params.get('next') || '';
+      if (!/^\/(?![/\\])/.test(n)) return '';
+      try { const u = new URL(n, location.origin); return u.origin === location.origin ? u.pathname + u.search : ''; } catch { return ''; }
+    })();
     const view = $('#view');
     const notice = (msg, kind = 'ok') => { $('#notice').innerHTML = msg ? `<div class="notice ${kind}" style="margin-bottom:18px">${msg}</div>` : ''; };
     const fmtDate = (iso) => new Date(iso).toLocaleDateString(undefined, { dateStyle: 'medium' });

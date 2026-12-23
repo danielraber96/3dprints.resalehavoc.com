@@ -333,6 +333,12 @@ export async function initPage(active, { waitFor } = {}) {
   else document.body.insertAdjacentHTML('afterbegin', header(s, active));
   document.body.insertAdjacentHTML('beforeend', footer(s));
   updateCartCount();
+  // Back from the sign-up confirmation link.
+  const sub = new URLSearchParams(location.search).get('subscribed');
+  if (sub) {
+    setTimeout(() => toast(sub === '1' ? '🎉 You\'re on the list. Thanks for signing up!' : 'That confirmation link didn\'t work. Please sign up again.', 5000), 300);
+    history.replaceState(null, '', location.pathname);
+  }
   $('#news-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = e.currentTarget;
@@ -341,8 +347,10 @@ export async function initPage(active, { waitFor } = {}) {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { out.textContent = 'Please enter a valid email address.'; return; }
     f.querySelector('button').disabled = true;
     try {
-      await api('/api/subscribe', { method: 'POST', body: { email, website: f.querySelector('.hp').value } });
-      f.innerHTML = '<p class="ok-text" style="margin:0">✓ Thanks! You\'re on the list.</p>';
+      const r = await api('/api/subscribe', { method: 'POST', body: { email, website: f.querySelector('.hp').value } });
+      f.innerHTML = r.confirm
+        ? '<p class="ok-text" style="margin:0">✓ Almost done! Check your inbox and click the link to confirm.</p>'
+        : '<p class="ok-text" style="margin:0">✓ Thanks! You\'re on the list.</p>';
     } catch (err) {
       out.textContent = err.message;
       f.querySelector('button').disabled = false;

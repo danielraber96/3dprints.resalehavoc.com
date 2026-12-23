@@ -67,10 +67,23 @@ The code side is done. These steps need your accounts, your DNS or your phone, s
 - [ ] Optional: a small UPS battery for the Mac and the router.
 - [ ] Free uptime alert: make an account at uptimerobot.com, add an HTTP(s) monitor for `https://3dshop.resalehavoc.com`, every 5 minutes, alerting your email (or phone app). You'll hear about it if the Mac or the internet goes down.
 
+## Phone alerts and Google Shopping
+
+- [ ] Phone alerts: install **ntfy** on your phone (App Store or Google Play). In Admin → Settings → Phone alerts, turn it on and save. In the app, tap **+**, type the topic name shown there (keep it secret, like a password), and subscribe. Press **Send test alert**. On iPhone, allow notifications for ntfy.
+- [ ] Google Shopping: make a free account at merchants.google.com with your Google account. Add your business info and website (verify it: the easiest is the HTML tag method, or through Google Search Console if you use it). Then **Products → Add products → Add products from a file → Enter a link to your file**: `https://3dshop.resalehavoc.com/feeds/google.xml`, fetched daily. Set up shipping and returns in Merchant Center to match your shop (it asks). Approval takes a few days; check **Products → Diagnostics** for anything it wants fixed.
+
 ## 8. After the first update
 
 - [ ] The auto-updater installs the new picture tool (`sharp`) on its own. Check that product pictures still show; if `data/logs` shows a sharp error, run `npm install` in the site folder by hand. If it still fails, the site keeps working with the original pictures.
-- [ ] Place one test order of each kind (product, keychain, custom upload, gift card) in Stripe test mode, and check the emails, the order page, the Print queue and the invoice.
+- [ ] **A full test run** before real customers, with Stripe in test mode (`sk_test_…` key and a test webhook), on the public address (`https://3dshop.resalehavoc.com`) from your phone, not just the Mac:
+  1. Order a product by card (4242 4242 4242 4242, any future date, any CVC). Check: you land back on the order page and it says paid; you get the phone alert and the admin email; the customer email arrives (look in spam too); the order shows in Admin → Orders and the Print queue; stock went down by one.
+  2. Order a keychain and a custom upload of **two files** together, choosing "Pay later" if you have it on. Check the invoice and packing slip (buttons in the order), the files download from the Print queue, and the Pirate Ship export opens in Pirate Ship.
+  3. Buy a gift card to your own email. The code should arrive by email once paid; use it on another order.
+  4. Start a card order and close the Stripe page without paying. After about an hour it should be cancelled and the stock back. Cancel another unpaid one yourself in the admin: its Stripe page should then say it expired.
+  5. Refund part of a paid order from the admin and check Stripe shows it.
+  6. Type your email in the cart, leave, and wait for the reminder (or set the delay to 1 hour while testing).
+  7. Sign up in the footer, click the confirmation email, then unsubscribe from its link.
+  8. Then switch to the live key and live webhook, and delete the test orders (cancel first).
 
 ## Not built (needs an account or a decision from you)
 

@@ -1173,8 +1173,8 @@ const SECTION_TITLES = {
   general: 'General', appearance: 'Appearance', announcement: 'Announcement bar', home: 'Home page', store: 'Shop', quoting: 'Quoting', keychains: 'Keychains',
   pricing: 'Pricing', printer: 'Printer', materials: 'Materials', infillOptions: 'Infill options', layerHeights: 'Layer heights',
   finishes: 'Finishes', shipping: 'Shipping', checkout: 'Checkout', orders: 'Orders', notifications: 'Email notifications',
-  security: 'Security', seo: 'Search engines (SEO)', social: 'Social links', legal: 'Terms & policies',
-  payments: 'Payments (Stripe)', discounts: 'Discount codes', giftCards: 'Gift cards', customers: 'Customer accounts', cartReminders: 'Cart reminder emails', newsletter: 'Email sign-up', backups: 'Backups',
+  security: 'Security', seo: 'Search engines (SEO)', googleShopping: 'Google Shopping', social: 'Social links', legal: 'Terms & policies',
+  payments: 'Payments (Stripe)', discounts: 'Discount codes', giftCards: 'Gift cards', customers: 'Customer accounts', cartReminders: 'Cart reminder emails', newsletter: 'Email sign-up', phoneAlerts: 'Phone alerts', backups: 'Backups',
 };
 const SELECTS = {
   'quoting.defaultUnit': [['mm', 'Millimeters'], ['cm', 'Centimeters'], ['in', 'Inches']],
@@ -1295,7 +1295,10 @@ async function renderSettings() {
     }
     const extra = key === 'notifications'
       ? `<div class="wide" style="display:flex;gap:8px;align-items:end;margin-top:8px"><div class="field" style="margin:0;flex:1;max-width:320px"><label for="test-to">Send a test email to</label><input id="test-to" type="email" value="${esc(draft.notifications.notifyAdminEmail)}"></div><button type="button" class="btn secondary" id="test-email">Send test</button><span id="test-msg" class="muted"></span></div><p class="help wide">Save your settings before sending a test.</p>`
-      : '';
+      : key === 'phoneAlerts'
+        ? `<div class="wide" style="display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap"><button type="button" class="btn secondary" id="test-alert">Send test alert</button><span id="alert-msg" class="muted"></span></div>
+          <p class="help wide">On your phone: install <strong>ntfy</strong>, tap <strong>+</strong>, enter the topic <code>${esc(draft.phoneAlerts.topic)}</code>${draft.phoneAlerts.server && draft.phoneAlerts.server !== 'https://ntfy.sh' ? ` and the server ${esc(draft.phoneAlerts.server)}` : ''}, and subscribe. Save your settings before testing.</p>`
+        : '';
     return `
       <section class="panel settings-section" id="sec-${key}">
         <div class="section-head"><h2>${esc(SECTION_TITLES[key] || labelFor(key))}</h2>
@@ -1409,6 +1412,12 @@ async function renderSettings() {
       draw();
     } else if (t.id === 'export') {
       location.href = '/api/admin/backup';
+    } else if (t.id === 'test-alert') {
+      $('#alert-msg').textContent = 'Sending…';
+      try {
+        await call('/api/admin/settings/test-alert', { method: 'POST' });
+        $('#alert-msg').textContent = 'Sent. Check your phone.';
+      } catch (err) { $('#alert-msg').textContent = err.message; }
     } else if (t.id === 'test-email') {
       $('#test-msg').textContent = 'Sending…';
       try {

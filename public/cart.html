@@ -106,7 +106,7 @@
       $('#email').addEventListener('change', remember);
       $('#name').addEventListener('change', remember);
       const p = s.payments;
-      const payMethod = () => (p.card ? (p.allowPayLater ? document.querySelector('input[name=pay]:checked').value : 'card') : 'later');
+      const payMethod = () => (p.card ? (p.allowPayLater ? (document.querySelector('input[name=pay]:checked')?.value ?? 'card') : 'card') : 'later');
       function updatePay() {
         const card = payMethod() === 'card' && (!priced || priced.totals.total > 0);
         $('#payment-note').textContent = card ? 'You\'ll pay securely on the next page, powered by Stripe. We never see your card number.' : c.paymentInstructions;
@@ -246,7 +246,7 @@
           $('#gift-msg').innerHTML = priced.giftCardError ? `<div class="notice error" style="margin-top:8px">${esc(priced.giftCardError)}</div>`
             : t.giftCard ? `<p class="ok-text" style="margin:6px 0 0">✓ ${money(t.giftCard, s)} used · ${money(Math.max(0, (t.giftCardBalance || 0) - t.giftCard), s)} left on the card</p>` : '';
         }
-        if ($('#place')) $('#place').disabled = priced.problems.length > 0 || !!priced.discountError || !!priced.giftCardError;
+        if ($('#place') && !$('#place').dataset.busy) $('#place').disabled = priced.problems.length > 0 || !!priced.discountError || !!priced.giftCardError;
         updatePay();
       }
 

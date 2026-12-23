@@ -133,7 +133,8 @@
         </div>`;
       document.querySelectorAll('.review-form').forEach((f) => f.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const btn = f.querySelector('button');
+        const btn = f.querySelector('button:not([type=button])');
+        if (btn.disabled) return;
         btn.disabled = true;
         try {
           const fd = new FormData();
