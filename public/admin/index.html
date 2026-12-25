@@ -11,35 +11,62 @@
 <body>
   <div id="auth" class="auth hidden">
     <form class="card" id="auth-form">
-      <h1 id="auth-title">Admin login</h1>
-      <p class="muted" id="auth-intro"></p>
+      <div class="auth-brand">
+        <span class="auth-mark" aria-hidden="true">HP</span>
+        <div>
+          <h1 id="auth-title">Admin login</h1>
+          <div class="muted mono" style="font-size:.76rem">3dshop operations</div>
+        </div>
+      </div>
+      <p class="muted" id="auth-intro" style="font-size:.9rem"></p>
       <div class="field"><label for="username">Username</label><input id="username" autocomplete="username" required></div>
       <div class="field"><label for="password">Password</label><input id="password" type="password" autocomplete="current-password" required></div>
       <div class="field hidden" id="setupcode-row"><label for="setupcode">Setup code (shown in the Terminal window running the site)</label><input id="setupcode" autocomplete="off" autocapitalize="characters" spellcheck="false"></div>
-      <div class="field hidden" id="code-row"><label for="code">Code from your authenticator app</label><input id="code" inputmode="numeric" autocomplete="one-time-code" spellcheck="false" placeholder="123456"><div class="help" style="margin-top:4px">Lost your phone? Type one of your recovery codes instead.</div></div>
+      <div class="field hidden" id="code-row"><label for="code">Authenticator code (6 digits)</label><input id="code" inputmode="numeric" autocomplete="one-time-code" spellcheck="false" placeholder="123456" class="mono"><div class="help" style="margin-top:4px">Lost your phone? Enter one of your recovery codes instead.</div></div>
       <div class="field hidden" id="password2-row"><label for="password2">Repeat password</label><input id="password2" type="password" autocomplete="new-password"></div>
       <div id="auth-error"></div>
       <button class="btn block" id="auth-submit">Log in</button>
-      <p style="margin-top:16px"><a href="/">← Back to the site</a></p>
+      <p style="margin:16px 0 0;text-align:center;font-size:.86rem"><a href="/">← Return to storefront</a></p>
     </form>
   </div>
 
   <div id="app" class="admin hidden">
     <aside class="admin-nav">
-      <div class="admin-brand">Admin</div>
-      <button data-tab="dashboard">Dashboard</button>
-      <button data-tab="orders" class="on">Orders</button>
-      <button data-tab="queue">Print queue</button>
-      <button data-tab="inbox">Inbox</button>
-      <button data-tab="products">Products</button>
-      <button data-tab="giftcards">Gift cards</button>
-      <button data-tab="customers">Customers</button>
-      <button data-tab="uploads">Uploaded files</button>
-      <button data-tab="settings">Settings</button>
-      <button data-tab="account">Account &amp; users</button>
+      <div class="admin-brand">
+        <span class="admin-mark" aria-hidden="true">HP</span>
+        <div>
+          <div class="admin-brand-title">Havoc Admin</div>
+          <div class="admin-brand-sub">Store Operations</div>
+        </div>
+      </div>
+
+      <div class="nav-section">
+        <div class="nav-label">Operations</div>
+        <button data-tab="dashboard"><svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 3v18h18"/><rect x="7" y="10" width="3" height="7" rx="1"/><rect x="12" y="6" width="3" height="11" rx="1"/><rect x="17" y="13" width="3" height="4" rx="1"/></svg><span>Dashboard</span></button>
+        <button data-tab="orders" class="on"><svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg><span>Orders</span></button>
+        <button data-tab="queue"><svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg><span>Print queue</span></button>
+        <button data-tab="inbox"><svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg><span>Inbox</span></button>
+      </div>
+
+      <div class="nav-section">
+        <div class="nav-label">Catalog &amp; Growth</div>
+        <button data-tab="products"><svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg><span>Products</span></button>
+        <button data-tab="giftcards"><svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13"/><path d="M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7"/><path d="M7.5 8a2.5 2.5 0 0 1 0-5A4.8 8 0 0 1 12 8a4.8 8 0 0 1 4.5-5 2.5 2.5 0 0 1 0 5"/></svg><span>Gift cards</span></button>
+        <button data-tab="customers"><svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg><span>Customers</span></button>
+        <button data-tab="uploads"><svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/></svg><span>Uploaded files</span></button>
+      </div>
+
+      <div class="nav-section">
+        <div class="nav-label">System</div>
+        <button data-tab="settings"><svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="4" x2="4" y1="21" y2="14"/><line x1="4" x2="4" y1="10" y2="3"/><line x1="12" x2="12" y1="21" y2="12"/><line x1="12" x2="12" y1="8" y2="3"/><line x1="20" x2="20" y1="21" y2="16"/><line x1="20" x2="20" y1="12" y2="3"/><line x1="2" x2="6" y1="14" y2="14"/><line x1="10" x2="14" y1="8" y2="8"/><line x1="18" x2="22" y1="16" y2="16"/></svg><span>Settings</span></button>
+        <button data-tab="account"><svg class="svg-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg><span>Account &amp; users</span></button>
+      </div>
+
       <div class="spacer"></div>
-      <a href="/" target="_blank">View site ↗</a>
-      <button id="logout">Log out</button>
+      <div class="nav-foot">
+        <a href="/" target="_blank" rel="noopener">View storefront ↗</a>
+        <button id="logout">Log out</button>
+      </div>
     </aside>
     <main class="admin-main" id="view"></main>
   </div>

@@ -8,20 +8,21 @@
 </head>
 <body>
   <main>
-    <div class="page-head"><h1 id="heading">Your account</h1><p id="sub"></p></div>
+    <div class="page-head">
+      <div class="eyebrow">Customer Portal</div>
+      <h1 id="heading">Your account</h1>
+      <p id="sub"></p>
+    </div>
     <div id="notice"></div>
     <div id="view"><p class="muted">Loading…</p></div>
   </main>
   <script type="module">
-    import { initPage, api, esc, money, addressFieldsHtml, wireAddress, getCart, setCart, toast, $ } from '/js/common.js';
+    import { initPage, api, esc, money, addressFieldsHtml, wireAddress, getCart, setCart, ICONS, $ } from '/js/common.js';
 
     const params = new URLSearchParams(location.search);
-    // Ask who's logged in while the page loads (not after a confirm link,
-    // which can change the answer).
     let firstLoad = params.get('confirm') || params.get('reset') ? null : api('/api/account');
     firstLoad?.catch(() => {});
     const s = await initPage('account', { waitFor: firstLoad });
-    // Only a page on this site: "/x", never "//other-site" or "/\\other-site".
     const next = (() => {
       const n = params.get('next') || '';
       if (!/^\/(?![/\\])/.test(n)) return '';
@@ -30,7 +31,7 @@
     const view = $('#view');
     const notice = (msg, kind = 'ok') => { $('#notice').innerHTML = msg ? `<div class="notice ${kind}" style="margin-bottom:18px">${msg}</div>` : ''; };
     const fmtDate = (iso) => new Date(iso).toLocaleDateString(undefined, { dateStyle: 'medium' });
-    // Runs a form's request, showing its error under the button.
+
     function onSubmit(form, fn) {
       form.addEventListener('submit', async (e) => {
         e.preventDefault();
@@ -44,12 +45,12 @@
     const clean = () => history.replaceState(null, '', '/account' + (next ? `?next=${encodeURIComponent(next)}` : ''));
 
     if (s && !s.customers?.accountsEnabled) {
-      view.innerHTML = '<div class="empty"><div class="big-icon">👤</div><h2>Accounts are not available</h2><p>You can still check out as a guest, and every order has its own tracking page.</p></div>';
+      view.innerHTML = `<div class="empty"><div class="big-icon">${ICONS.user}</div><h2>Accounts are not available</h2><p>You can still check out as a guest, and every order has its own tracking page.</p></div>`;
     } else if (s) {
       if (params.get('confirm')) {
         try {
           const r = await api('/api/account/confirm', { method: 'POST', body: { token: params.get('confirm') } });
-          notice(`✓ Your email is confirmed.${r.linked ? ` We added ${r.linked} earlier order${r.linked === 1 ? '' : 's'} to your account.` : ''}`);
+          notice(`Your email is confirmed.${r.linked ? ` We added ${r.linked} earlier order${r.linked === 1 ? '' : 's'} to your account.` : ''}`);
         } catch (e) { notice(esc(e.message), 'error'); }
         clean();
       }
@@ -65,36 +66,40 @@
 
     function showReset(token) {
       $('#heading').textContent = 'Choose a new password';
+      $('#sub').textContent = 'Enter a new password for your account below.';
       view.innerHTML = `<form class="card" id="f-reset" style="max-width:440px">
         <div class="field"><label for="r-pass">New password (8 characters or more)</label><input id="r-pass" type="password" autocomplete="new-password" required></div>
-        <button class="btn" type="submit">Save and log in</button><div class="form-out"></div></form>`;
+        <button class="btn block" type="submit">Save and log in</button><div class="form-out"></div></form>`;
       onSubmit($('#f-reset'), async () => {
         await api('/api/account/reset', { method: 'POST', body: { token, password: $('#r-pass').value } });
         clean();
-        notice('✓ Your password is changed and you are logged in.');
+        notice('Your password is changed and you are logged in.');
         load();
       });
     }
 
     function showLogin() {
-      $('#heading').textContent = 'Log in or create an account';
-      $('#sub').textContent = 'See your orders in one place and check out faster. You can always check out as a guest too.';
+      $('#heading').textContent = 'Sign in or create an account';
+      $('#sub').textContent = 'Track your orders, re-order prints in one click, and check out faster. Guest checkout always works too.';
       view.innerHTML = `<div class="account-grid">
         <form class="card" id="f-login">
-          <h2 style="font-size:1.3rem">Log in</h2>
+          <h2 style="font-size:1.2rem;margin-bottom:4px">Sign in</h2>
+          <p class="muted" style="font-size:.88rem;margin-bottom:18px">Access your order history and saved shipping details.</p>
           <div class="field"><label for="l-email">Email</label><input id="l-email" type="email" autocomplete="email" required></div>
           <div class="field"><label for="l-pass">Password</label><input id="l-pass" type="password" autocomplete="current-password" required></div>
-          <button class="btn" type="submit">Log in</button>
-          <button class="btn secondary small" type="button" id="forgot" style="margin-left:6px">Forgot password?</button>
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+            <button class="btn" type="submit">Sign in</button>
+            <button class="btn secondary small" type="button" id="forgot">Forgot password?</button>
+          </div>
           <div class="form-out"></div>
         </form>
         <form class="card" id="f-signup">
-          <h2 style="font-size:1.3rem">Create an account</h2>
+          <h2 style="font-size:1.2rem;margin-bottom:4px">Create an account</h2>
+          <p class="muted" style="font-size:.88rem;margin-bottom:18px">Ordered as a guest before? Use the same email and confirm it to link earlier orders automatically.</p>
           <div class="field"><label for="s-name">Name</label><input id="s-name" autocomplete="name" required></div>
           <div class="field"><label for="s-email">Email</label><input id="s-email" type="email" autocomplete="email" required></div>
           <div class="field"><label for="s-pass">Password (8 characters or more)</label><input id="s-pass" type="password" autocomplete="new-password" required></div>
-          <button class="btn" type="submit">Create account</button>
-          <p class="muted" style="font-size:.85rem;margin:10px 0 0">Ordered as a guest before? Use the same email and confirm it, and those orders join your account.</p>
+          <button class="btn dark" type="submit">Create account</button>
           <div class="form-out"></div>
         </form>
       </div>`;
@@ -113,92 +118,146 @@
         if (!email) { out.innerHTML = '<div class="notice error" style="margin-top:10px">Type your email above first.</div>'; $('#l-email').focus(); return; }
         try {
           await api('/api/account/forgot', { method: 'POST', body: { email } });
-          out.innerHTML = `<div class="notice ok" style="margin-top:10px">If there is an account for ${esc(email)}, we just emailed it a link to choose a new password.</div>`;
+          out.innerHTML = `<div class="notice ok" style="margin-top:10px">If there is an account for ${esc(email)}, we just emailed a password reset link.</div>`;
         } catch (e) { out.innerHTML = `<div class="notice error" style="margin-top:10px">${esc(e.message)}</div>`; }
       });
     }
 
-    function showAccount(r) {
+    function statusClass(status) {
+      const low = String(status || '').toLowerCase();
+      if (/cancel/.test(low)) return 'bad';
+      if (/complete|ship|ready/.test(low)) return 'good';
+      if (/print/.test(low)) return 'hot';
+      if (/await|payment/.test(low)) return 'warn';
+      return '';
+    }
+
+    function showAccount(r, activeTab = 'orders') {
       const c = r.customer;
-      $('#heading').textContent = `Hi, ${c.name.split(' ')[0] || 'there'}!`;
-      $('#sub').innerHTML = `Logged in as ${esc(c.email)} · <button class="link-btn" id="logout">Log out</button>`;
+      const openCount = r.orders.filter((o) => !/complete|ship|cancel/i.test(o.status)).length;
+      $('#heading').textContent = `Welcome back, ${c.name.split(' ')[0] || 'there'}`;
+      $('#sub').innerHTML = `<span class="mono" style="font-size:.86rem">${esc(c.email)}</span> · ${c.verified ? '<span class="ok-text">Email verified</span>' : '<span class="muted">Email not confirmed</span>'} · <button class="link-btn" id="logout">Log out</button>`;
       const pay = { paid: '', due: ' · payment due', unpaid: ' · not paid yet', refunded: ' · refunded', expired: ' · not paid' };
+
       view.innerHTML = `
-        ${!c.verified && r.emailReady ? `<div class="notice info" style="margin-bottom:18px">Please confirm your email: we sent you a link. It also adds any earlier guest orders placed with ${esc(c.email)}. <button class="btn secondary small" id="resend">Send it again</button></div>` : ''}
-        <div class="account-grid">
-          <section class="card" style="grid-column:1/-1">
-            <h2 style="font-size:1.3rem">Your orders</h2>
-            ${r.orders.length ? `<div class="order-list">${r.orders.map((o) => `
-              <div class="order-row">
-                <a class="order-link" href="${esc(o.url)}"><strong>${esc(o.number)}</strong> <span class="status-pill">${esc(o.status)}</span></a><strong>${money(o.total, s)}</strong>
-                <span class="muted">${fmtDate(o.createdAt)} · ${esc(o.summary)}${pay[o.payment] || ''}</span>
-                <span class="order-actions"><button class="btn secondary small" data-again="${esc(o.number)}">Buy again</button> <a class="btn secondary small" href="${esc(o.url)}">View</a></span>
-              </div>`).join('')}</div>`
-              : `<p class="muted">No orders yet. ${s.store.enabled ? '<a href="/">Browse the shop</a>' : ''}</p>`}
-          </section>
-          <form class="card" id="f-details">
-            <h2 style="font-size:1.3rem">Your details</h2>
-            <p class="muted" style="font-size:.9rem;margin-top:0">Filled in for you at checkout.</p>
-            <div class="field"><label for="d-name">Name</label><input id="d-name" autocomplete="name" value="${esc(c.name)}" required></div>
-            <div class="field"><label for="d-phone">Phone (optional)</label><input id="d-phone" type="tel" autocomplete="tel" value="${esc(c.phone)}"></div>
-            <fieldset class="addr" id="d-addr"></fieldset>
-            <button class="btn" type="submit">Save</button><div class="form-out"></div>
-          </form>
-          <div style="display:flex;flex-direction:column;gap:20px">
-            <form class="card" id="f-pass">
-              <h2 style="font-size:1.3rem">Change password</h2>
-              <div class="field"><label for="p-cur">Current password</label><input id="p-cur" type="password" autocomplete="current-password" required></div>
-              <div class="field"><label for="p-new">New password</label><input id="p-new" type="password" autocomplete="new-password" required></div>
-              <button class="btn" type="submit">Change password</button><div class="form-out"></div>
-            </form>
-            <form class="card" id="f-email">
-              <h2 style="font-size:1.3rem">Change email</h2>
-              <div class="field"><label for="e-new">New email</label><input id="e-new" type="email" autocomplete="email" required></div>
-              <div class="field"><label for="e-pass">Current password</label><input id="e-pass" type="password" autocomplete="current-password" required></div>
-              <button class="btn" type="submit">Change email</button><div class="form-out"></div>
-            </form>
-            <form class="card danger-zone" id="f-delete">
-              <h2 style="font-size:1.3rem">Delete account</h2>
-              <p class="muted" style="font-size:.9rem;margin-top:0">Your account and saved details are removed. Your order links keep working.</p>
-              <div class="field"><label for="x-pass">Password</label><input id="x-pass" type="password" autocomplete="current-password" required></div>
-              <button class="btn danger" type="submit">Delete my account</button><div class="form-out"></div>
-            </form>
+        ${!c.verified && r.emailReady ? `<div class="notice info" style="margin-bottom:20px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap"><span>Please confirm your email — we sent a link to <strong>${esc(c.email)}</strong>. Confirming also links any earlier guest orders.</span><button class="btn secondary small" id="resend">Send link again</button></div>` : ''}
+        <div class="portal-shell">
+          <nav class="portal-nav" aria-label="Account sections">
+            <button type="button" data-ptab="orders" class="${activeTab === 'orders' ? 'on' : ''}"><span class="nav-lbl">${ICONS.box}<span>Orders</span></span><span class="nav-cnt">${r.orders.length}</span></button>
+            <button type="button" data-ptab="details" class="${activeTab === 'details' ? 'on' : ''}"><span class="nav-lbl">${ICONS.user}<span>Details &amp; address</span></span></button>
+            <button type="button" data-ptab="security" class="${activeTab === 'security' ? 'on' : ''}"><span class="nav-lbl">${ICONS.lock}<span>Security &amp; privacy</span></span></button>
+            <hr class="portal-sep">
+            <button type="button" id="nav-logout" style="color:var(--muted)"><span class="nav-lbl">Log out</span></button>
+          </nav>
+
+          <div class="portal-content">
+            <div data-pane="orders" class="${activeTab === 'orders' ? '' : 'hidden'}">
+              <div class="portal-stats">
+                <div class="portal-stat"><div class="k">Total orders</div><div class="v">${r.orders.length}</div></div>
+                <div class="portal-stat"><div class="k">In progress</div><div class="v">${openCount}</div></div>
+                <div class="portal-stat"><div class="k">Account status</div><div class="v" style="font-size:1rem;padding-top:4px">${c.verified ? 'Verified' : 'Active'}</div></div>
+              </div>
+              <section class="card">
+                <h2 style="font-size:1.15rem;margin-bottom:14px">Your orders</h2>
+                ${r.orders.length ? `<div class="order-list">${r.orders.map((o) => `
+                  <div class="order-row">
+                    <a class="order-link" href="${esc(o.url)}"><strong>${esc(o.number)}</strong> <span class="status-pill ${statusClass(o.status)}">${esc(o.status)}</span></a>
+                    <strong class="price">${money(o.total, s)}</strong>
+                    <span class="muted">${fmtDate(o.createdAt)} · ${esc(o.summary)}${pay[o.payment] || ''}</span>
+                    <span class="order-actions">
+                      <button class="btn secondary small" data-again="${esc(o.number)}">Buy again</button>
+                      <a class="btn dark small" href="${esc(o.url)}">Track order</a>
+                    </span>
+                  </div>`).join('')}</div>`
+                  : `<div class="empty"><div class="big-icon">${ICONS.box}</div><h3>No orders yet</h3><p style="margin:0">${s.store.enabled ? '<a href="/">Browse ready-made prints</a> or <a href="/quote">upload a 3D model</a>.' : '<a href="/quote">Get an instant 3D print quote</a>.'}</p></div>`}
+              </section>
+            </div>
+
+            <div data-pane="details" class="${activeTab === 'details' ? '' : 'hidden'}">
+              <form class="card" id="f-details" style="max-width:620px">
+                <h2 style="font-size:1.15rem;margin-bottom:4px">Contact &amp; default shipping</h2>
+                <p class="muted" style="font-size:.88rem;margin-bottom:18px">Automatically pre-filled for faster checkout.</p>
+                <div class="row">
+                  <div class="field"><label for="d-name">Name</label><input id="d-name" autocomplete="name" value="${esc(c.name)}" required></div>
+                  <div class="field"><label for="d-phone">Phone (optional)</label><input id="d-phone" type="tel" autocomplete="tel" value="${esc(c.phone)}"></div>
+                </div>
+                <fieldset class="addr" id="d-addr"></fieldset>
+                <button class="btn" type="submit">Save details</button><div class="form-out"></div>
+              </form>
+            </div>
+
+            <div data-pane="security" class="${activeTab === 'security' ? '' : 'hidden'}" style="display:grid;gap:18px;max-width:620px">
+              <form class="card" id="f-pass">
+                <h2 style="font-size:1.15rem;margin-bottom:12px">Change password</h2>
+                <div class="row">
+                  <div class="field"><label for="p-cur">Current password</label><input id="p-cur" type="password" autocomplete="current-password" required></div>
+                  <div class="field"><label for="p-new">New password</label><input id="p-new" type="password" autocomplete="new-password" required></div>
+                </div>
+                <button class="btn dark" type="submit">Update password</button><div class="form-out"></div>
+              </form>
+              <form class="card" id="f-email">
+                <h2 style="font-size:1.15rem;margin-bottom:12px">Change email</h2>
+                <div class="row">
+                  <div class="field"><label for="e-new">New email</label><input id="e-new" type="email" autocomplete="email" required></div>
+                  <div class="field"><label for="e-pass">Current password</label><input id="e-pass" type="password" autocomplete="current-password" required></div>
+                </div>
+                <button class="btn secondary" type="submit">Update email</button><div class="form-out"></div>
+              </form>
+              <form class="card danger-zone" id="f-delete">
+                <h2 style="font-size:1.15rem;margin-bottom:4px;color:var(--bad-ink)">Delete account</h2>
+                <p class="muted" style="font-size:.88rem;margin-bottom:14px">Your account and saved details are permanently removed. Existing order tracking links continue working.</p>
+                <div class="field" style="max-width:300px"><label for="x-pass">Confirm password</label><input id="x-pass" type="password" autocomplete="current-password" required></div>
+                <button class="btn danger small" type="submit">Delete my account</button><div class="form-out"></div>
+              </form>
+            </div>
           </div>
         </div>`;
+
+      // Portal tab switching
+      const switchTab = (tab) => {
+        view.querySelectorAll('[data-ptab]').forEach((b) => b.classList.toggle('on', b.dataset.ptab === tab));
+        view.querySelectorAll('[data-pane]').forEach((p) => p.classList.toggle('hidden', p.dataset.pane !== tab));
+      };
+      view.querySelectorAll('[data-ptab]').forEach((b) => b.addEventListener('click', () => switchTab(b.dataset.ptab)));
+
       $('#d-addr').innerHTML = addressFieldsHtml('Shipping address');
       const addr = wireAddress();
       addr.set(c.shipTo);
       view.querySelectorAll('[data-again]').forEach((b) => b.addEventListener('click', async () => {
         b.disabled = true;
         try {
-          const r = await api(`/api/account/orders/${encodeURIComponent(b.dataset.again)}/again`);
-          if (r.items.length) setCart([...getCart(), ...r.items]);
-          if (r.skipped.length) alert(`${r.items.length ? 'Added to your cart, except:' : 'Nothing could be added:'}\n\n${r.skipped.join('\n')}`);
-          if (r.items.length) location.href = '/cart';
+          const r2 = await api(`/api/account/orders/${encodeURIComponent(b.dataset.again)}/again`);
+          if (r2.items.length) setCart([...getCart(), ...r2.items]);
+          if (r2.skipped.length) alert(`${r2.items.length ? 'Added to your cart, except:' : 'Nothing could be added:'}\n\n${r2.skipped.join('\n')}`);
+          if (r2.items.length) location.href = '/cart';
         } catch (err) { alert(err.message); }
         b.disabled = false;
       }));
-      $('#logout').addEventListener('click', async () => { await api('/api/account/logout', { method: 'POST' }); notice(''); load(); });
+
+      const doLogout = async () => { await api('/api/account/logout', { method: 'POST' }); notice(''); load(); };
+      $('#logout').addEventListener('click', doLogout);
+      $('#nav-logout')?.addEventListener('click', doLogout);
+
       $('#resend')?.addEventListener('click', async (e) => {
-        try { await api('/api/account/confirm/resend', { method: 'POST' }); e.target.replaceWith('Sent! Check your inbox.'); } catch (err) { alert(err.message); }
+        try { await api('/api/account/confirm/resend', { method: 'POST' }); e.target.replaceWith('Sent — check your inbox.'); } catch (err) { alert(err.message); }
       });
-      const ok = (form, msg) => { form.querySelector('.form-out').innerHTML = `<p class="ok-text" style="margin:10px 0 0">✓ ${msg}</p>`; };
+      const ok = (form, msg) => { form.querySelector('.form-out').innerHTML = `<p class="ok-text" style="margin:10px 0 0">${msg}</p>`; };
       onSubmit($('#f-details'), async () => {
         await api('/api/account', { method: 'PUT', body: { name: $('#d-name').value, phone: $('#d-phone').value, shipTo: addr.filled() ? addr.get() : null } });
-        ok($('#f-details'), 'Saved.');
+        ok($('#f-details'), 'Details saved.');
       });
       onSubmit($('#f-pass'), async () => {
         await api('/api/account/password', { method: 'POST', body: { currentPassword: $('#p-cur').value, newPassword: $('#p-new').value } });
         $('#f-pass').reset();
-        ok($('#f-pass'), 'Password changed. Other devices are logged out.');
+        ok($('#f-pass'), 'Password updated. Other devices were logged out.');
       });
       onSubmit($('#f-email'), async () => {
         const res = await api('/api/account/email', { method: 'POST', body: { email: $('#e-new').value, currentPassword: $('#e-pass').value } });
-        notice(res.emailReady ? '✓ Email changed. We sent a link to confirm the new address.' : '✓ Email changed.');
-        showAccount(res);
+        notice(res.emailReady ? 'Email changed. We sent a link to confirm the new address.' : 'Email changed.');
+        showAccount(res, 'security');
       });
       onSubmit($('#f-delete'), async () => {
-        if (!confirm('Delete your account? This can\'t be undone.')) return;
+        if (!confirm('Delete your account? This cannot be undone.')) return;
         await api('/api/account', { method: 'DELETE', body: { password: $('#x-pass').value } });
         notice('Your account was deleted.');
         load();

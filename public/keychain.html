@@ -19,7 +19,7 @@
 <body>
   <main>
     <div class="page-head">
-      <div class="eyebrow">🔑 Made just for you</div>
+      <div class="eyebrow">Custom Keychain Studio</div>
       <h1 id="title"></h1>
       <p id="intro"></p>
     </div>
@@ -89,11 +89,11 @@
     const k = s?.keychains;
     const info = s?.keychainOptions;
     if (s && (!k.enabled || !info.fonts.length)) {
-      $('main').innerHTML = '<div class="empty" style="margin-top:30px"><div class="big-icon">🔑</div><h2>Custom keychains are taking a short break</h2><p>Please check back soon.</p></div>';
+      $('main').innerHTML = '<div class="empty" style="margin-top:30px"><h2>Custom keychains are taking a short break</h2><p>Please check back soon.</p></div>';
     } else if (s) {
       $('#title').textContent = k.heading;
       $('#intro').textContent = k.intro;
-      $('#note').textContent = `📦 Order today, ships by ${shipByDate(s, s.pricing.standardTurnaroundDays)}. ${k.note}`;
+      $('#note').textContent = `Order today, ships by ${shipByDate(s, s.pricing.standardTurnaroundDays)}. ${k.note}`;
       const gal = k.showGallery ? galleryHtml(k.gallery) : '';
       if (gal) {
         $('#kc-gallery-grid').innerHTML = gal;
