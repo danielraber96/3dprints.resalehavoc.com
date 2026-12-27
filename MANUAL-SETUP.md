@@ -56,9 +56,18 @@ The code side is done. These steps need your accounts, your DNS or your phone, s
 
 ## 7. Backups off the Mac
 
-- [ ] Turn on iCloud Drive on the Mac (System Settings → your name → iCloud → iCloud Drive) while logged in as the user that runs the shop. The shop then copies its daily backup and product photos to iCloud Drive → "3D Shop backups" by itself. Check the Dashboard: under Backups it should say ✅ Copied to iCloud Drive.
+- [ ] **Google Drive** (recommended): on the Mac, logged in as the user that runs the shop, install **Google Drive for desktop** from google.com/drive/download and sign in with your Google account. Then Admin → Settings → Backups → turn on **Copy to Google Drive** and save, and press **Back up now** on the Dashboard. It should say ✅ Copied to Google Drive (your account) › 3D Shop backups. From then on, every hour the shop copies to My Drive → "3D Shop backups": the latest orders and settings (`db-latest.json`), the daily backups, product photos and models, customers' files for orders and saved quotes, and keychain print files.
+  - If the Dashboard says "operation not permitted": macOS is asking for permission. Open System Settings → Privacy & Security → Files & Folders (or Full Disk Access), and allow **node**. If node isn't listed, add it with **+**: in Terminal, `which node` shows where it is (press Cmd-Shift-G in the file picker and paste that path). Then press Back up now again.
+  - Either Drive for desktop mode works ("Stream" or "Mirror" files): files are uploaded in the background either way.
+  - Check once that the files show up at drive.google.com.
+- [ ] **If the Mac ever dies**: on the new Mac, install the shop as at the start (README), install Google Drive for desktop and sign in, wait for the "3D Shop backups" folder to appear, stop the shop, and run, in the site folder (put your own account in the path; `ls ~/Library/CloudStorage` shows it):
+  ```bash
+  npm run restore -- "$HOME/Library/CloudStorage/GoogleDrive-you@gmail.com/My Drive/3D Shop backups"
+  ```
+  It restores the latest data and all the files, and moves anything already there aside rather than deleting it. To go back to an earlier day, add that day's file name: `npm run restore -- "<folder>" db-2026-12-20.json`. Then start the shop again.
+- [ ] Optional, a second copy: turn on iCloud Drive on the Mac (System Settings → your name → iCloud → iCloud Drive) while logged in as the user that runs the shop. The shop then copies the same files to iCloud Drive → "3D Shop backups". If you only want Google Drive, turn off **Copy to iCloud Drive** in Settings → Backups. Check the Dashboard: under Backups it should say ✅ for each.
 - [ ] Optional, extra safety: plug in an external drive, make a folder on it (e.g. Backup → Shop), and put its path in Settings → Backups → Extra folder (e.g. `/Volumes/Backup/Shop`). Time Machine on that drive is good too.
-- [ ] Backups include your settings, also the Stripe and email keys: keep your Apple account protected with two-factor authentication.
+- [ ] Backups include your settings (also the Stripe and email keys) and customers' details and files: keep your Google and Apple accounts protected with two-step verification, and don't share the "3D Shop backups" folder with anyone.
 
 ## Keep the Mac running
 

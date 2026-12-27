@@ -232,7 +232,9 @@ Everything the site saves goes in the `data/` folder, which is not committed to 
 
 - `data/backups/`: a copy of `db.json` made every day, kept for 30 days (Settings → Backups). The **Dashboard** lists them, with a download link and a **Back up now** button.
 
-The daily copies stay on the same Mac, so also copy `data/` somewhere else now and then (Time Machine does this). The admin **Settings → Download backup** button exports settings, products and orders as one JSON file.
+- `data/product-models/`: 3D models for the product pages; `data/keychains/`: generated keychain STL files per order.
+
+The shop runs from this folder on the Mac's own disk, which is fast and can't be half-synced. Every hour it copies everything to **Google Drive** (through the Google Drive for desktop app), iCloud Drive and/or an extra folder, as chosen in Settings → Backups: `db-latest.json` (the current data), the daily backups, photos, models, customers' files that belong to orders, saved quotes or quote requests, and keychain files. Customers' files deleted here are deleted from the copy too. `npm run restore -- "<copy folder>"` rebuilds `data/` from such a copy, for example on a new Mac (see MANUAL-SETUP.md). The admin **Settings → Download backup** button exports settings, products and orders as one JSON file.
 
 ## How a quote is priced
 
