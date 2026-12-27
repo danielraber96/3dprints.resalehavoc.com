@@ -56,7 +56,13 @@ The code side is done. These steps need your accounts, your DNS or your phone, s
 
 ## 7. Backups off the Mac
 
-- [ ] **Google Drive** (recommended): on the Mac, logged in as the user that runs the shop, install **Google Drive for desktop** from google.com/drive/download and sign in with your Google account. Then Admin → Settings → Backups → turn on **Copy to Google Drive** and save, and press **Back up now** on the Dashboard. It should say ✅ Copied to Google Drive (your account) › 3D Shop backups. From then on, every hour the shop copies to My Drive → "3D Shop backups": the latest orders and settings (`db-latest.json`), the daily backups, product photos and models, customers' files for orders and saved quotes, and keychain print files.
+- [ ] **Google Drive, the reliable way** (use this if Copy to Google Drive shows *Unknown system error -11*: macOS doesn't let a background program write into Drive's own folder):
+  1. In Terminal on the Mac: `mkdir ~/ShopBackups`
+  2. Admin → Settings → Backups: turn **off** Copy to Google Drive, set **Extra folder** to `/Users/<your Mac user name>/ShopBackups` (in Terminal, `echo ~/ShopBackups` prints the exact path), save.
+  3. Dashboard → **Back up now**. It should say ✅ Copied to /Users/…/ShopBackups.
+  4. Google Drive for desktop: click its icon in the menu bar → ⚙️ → **Settings** → **My Computer** (or "Folders from your computer") → **Add folder** → choose ShopBackups → **Sync with Google Drive** → Done. It then uploads that folder and every change to it.
+  5. At drive.google.com, the files appear under **Computers** → your Mac → ShopBackups (not under My Drive). To restore on a new Mac, download that folder and run `npm run restore -- "<downloaded folder>"`.
+- [ ] Or **Copy to Google Drive** directly (may give error -11, see above): on the Mac, logged in as the user that runs the shop, install **Google Drive for desktop** from google.com/drive/download and sign in with your Google account. Then Admin → Settings → Backups → turn on **Copy to Google Drive** and save, and press **Back up now** on the Dashboard. It should say ✅ Copied to Google Drive (your account) › 3D Shop backups. From then on, every hour the shop copies to My Drive → "3D Shop backups": the latest orders and settings (`db-latest.json`), the daily backups, product photos and models, customers' files for orders and saved quotes, and keychain print files.
   - If the Dashboard says "operation not permitted": macOS is asking for permission. Open System Settings → Privacy & Security → Files & Folders (or Full Disk Access), and allow **node**. If node isn't listed, add it with **+**: in Terminal, `which node` shows where it is (press Cmd-Shift-G in the file picker and paste that path). Then press Back up now again.
   - Either Drive for desktop mode works ("Stream" or "Mirror" files): files are uploaded in the background either way.
   - Check once that the files show up at drive.google.com.
